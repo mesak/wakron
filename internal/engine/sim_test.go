@@ -307,3 +307,125 @@ func TestOldHistoryIsRemoved(t *testing.T) {
 		t.Error("old output was not removed")
 	}
 }
+
+// fail makes the database refuse matching writes until the returned func runs.
+func (s *sim) fail(when string) func() {
+	if _, err := s.db.Exec(`CREATE TRIGGER broken BEFORE ` + when + ` BEGIN SELECT RAISE(ABORT, 'broken'); END`); err != nil {
+		s.t.Fatal(err)
+	}
+	return func() { s.db.Exec(`DROP TRIGGER broken`) }
+}
+
+func (s *sim) emit() {
+	if _, err := s.Call("event.emit", Params{Agent: "a00", Event: "ping", EventID: "1"}, nil); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+func (s *sim) pendingEvents() int { return s.db.Count(`SELECT count(*) FROM events WHERE run_id=''`) }
+
+func (s *sim) restart() { s.db.Close(); s.boot(); s.Recover() }
+
+// Handing events to a run is all or nothing, whichever write fails.
+func TestEventHandOverIsAtomic(t *testing.T) {
+	for _, when := range []string{`INSERT ON runs`, `UPDATE ON events`} {
+		for _, restart := range []bool{true, false} {
+			t.Run(fmt.Sprint(when, restart), func(t *testing.T) {
+				s := newSim(t, 1, nil)
+				s.write("a00", job("job", `on: ping`))
+				s.emit()
+				repair := s.fail(when)
+				s.run(time.Minute, time.Second)
+				if s.count(`1=1`) != 0 || s.pendingEvents() != 1 {
+					t.Fatalf("half done: runs=%d pending=%d", s.count(`1=1`), s.pendingEvents())
+				}
+				repair()
+				if restart {
+					s.restart()
+				}
+				s.run(10*time.Minute, time.Second)
+				if s.count(`1=1`) != 1 || s.count(`status='success'`) != 1 || s.pendingEvents() != 0 {
+					t.Errorf("want one successful run: runs=%d pending=%d", s.count(`1=1`), s.pendingEvents())
+				}
+			})
+		}
+	}
+}
+
+// A run skipped before it woke the agent gives its events back, or stays queued.
+func TestEventReleaseIsAtomic(t *testing.T) {
+	for _, restart := range []bool{true, false} {
+		t.Run(fmt.Sprint("restart=", restart), func(t *testing.T) {
+			s := newSim(t, 1, nil)
+			s.write("a00", job("job", `on: ping`))
+			s.cfg.MaxConcurrent = 0
+			s.emit()
+			s.run(30*time.Second, time.Second)
+			repair := s.fail(`UPDATE ON events`)
+			s.Call("agent.pause", Params{Agent: "a00"}, nil)
+			s.run(5*time.Second, time.Second)
+			if s.count(`status='queued'`) != 1 || s.count(`1=1`) != 1 {
+				t.Fatal("the run must stay queued while its events cannot be released")
+			}
+			repair()
+			s.cfg.MaxConcurrent = 1000
+			if restart {
+				s.restart()
+			}
+			s.run(5*time.Second, time.Second)
+			if s.pendingEvents() != 1 || s.count(`reason='paused'`) != 1 {
+				t.Fatalf("events were not released: pending=%d", s.pendingEvents())
+			}
+			s.Call("agent.resume", Params{Agent: "a00"}, nil)
+			s.run(10*time.Minute, time.Second)
+			if s.count(`status='success'`) != 1 || s.pendingEvents() != 0 {
+				t.Errorf("want one successful run: %d", s.count(`status='success'`))
+			}
+		})
+	}
+}
+
+func TestFailedReloadChangesNothing(t *testing.T) {
+	s := newSim(t, 2, nil)
+	s.write("a00", job("job", `every: 1m`))
+	s.write("a01", job("job", `every: 1m`))
+	os.WriteFile(s.path("bad"), nil, 0o644) // its folders cannot be created
+	c := *s.cfg
+	first, bad := s.cfg.Agents[0], s.cfg.Agents[0]
+	first.Limits.MinInterval = spec.Dur(time.Hour) // would block the job
+	bad.ID = "bad"
+	c.Agents = []AgentCfg{first, bad, s.cfg.Agents[1]}
+	c.MaxConcurrent = 0
+	if s.Reload(&c) == nil {
+		t.Fatal("reload must fail")
+	}
+	n := len(s.x.calls)
+	s.run(10*time.Minute, time.Second)
+	if g := len(s.x.calls) - n; g != 20 {
+		t.Errorf("after a failed reload %d runs, want 20", g)
+	}
+	os.Remove(s.path("bad"))
+	c.MaxConcurrent = 1000
+	if err := s.Reload(&c); err != nil || len(s.order) != 3 {
+		t.Errorf("reload after the repair: %v", err)
+	}
+}
+
+func TestDailyLimitCountsTheWakingDay(t *testing.T) {
+	s := newSim(t, 1, func(l *spec.Limits) { l.MaxRunsPerDay = 1 })
+	s.now = time.Date(2027, 1, 1, 23, 58, 57, 0, time.UTC)
+	midnight := time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)
+	s.write("a00", job("job", `every: 1m`))
+	s.cfg.MaxConcurrent = 0 // the 23:59:58 run waits past midnight
+	s.run(midnight.Sub(s.now), time.Second)
+	s.cfg.MaxConcurrent = 1000
+	s.run(3*time.Minute, time.Second)
+	if n := s.count(`woke=1 AND woke_at>=?`, midnight.UnixMilli()); n != 1 || s.count(`reason='daily_limit'`) != 3 {
+		t.Errorf("woke %d times on the new day, want 1; daily_limit=%d", n, s.count(`reason='daily_limit'`))
+	}
+	s.restart() // the count must survive a restart
+	s.run(time.Minute, time.Second)
+	if s.count(`woke=1`) != 1 {
+		t.Error("the limit was forgotten after a restart")
+	}
+}

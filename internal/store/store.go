@@ -5,6 +5,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -18,7 +19,7 @@ CREATE TABLE IF NOT EXISTS schedules(agent TEXT, id TEXT, data TEXT, PRIMARY KEY
 CREATE TABLE IF NOT EXISTS runs(
   run_id TEXT PRIMARY KEY, agent TEXT, schedule TEXT, scheduled_for INTEGER, trigger TEXT, lane TEXT,
   status TEXT, reason TEXT, phase TEXT, exec_id TEXT, dir TEXT, created INTEGER, started INTEGER, ended INTEGER,
-  deadline INTEGER, exit_code INTEGER, woke INTEGER, counts_failure INTEGER, input TEXT, snapshot TEXT, output TEXT, detail TEXT);
+  deadline INTEGER, exit_code INTEGER, woke INTEGER, counts_failure INTEGER, input TEXT, snapshot TEXT, output TEXT, detail TEXT, woke_at INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS runs_agent ON runs(agent, created);
 CREATE INDEX IF NOT EXISTS runs_open ON runs(status) WHERE status IN ('queued','running');
 CREATE TABLE IF NOT EXISTS events(agent TEXT, schedule TEXT, event_id TEXT, name TEXT, payload TEXT, received INTEGER, run_id TEXT DEFAULT '', PRIMARY KEY(agent, schedule, event_id));
@@ -33,8 +34,35 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	d.SetMaxOpenConns(1)
-	_, err = d.Exec(schema)
+	if _, err = d.Exec(schema); err == nil {
+		err = migrate(d)
+	}
 	return &DB{d}, err
+}
+
+// migrate adds woke_at to databases created before it existed.
+func migrate(d *sql.DB) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('runs') WHERE name='woke_at'`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, err := tx.Exec(`ALTER TABLE runs ADD COLUMN woke_at INTEGER DEFAULT 0`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE runs SET woke_at=started WHERE woke=1`); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS runs_woke ON runs(agent, woke_at) WHERE woke=1`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 type Run struct {
@@ -55,6 +83,7 @@ type Run struct {
 	Deadline     int64  `json:"deadline_ms,omitempty"`
 	ExitCode     int    `json:"exit_code"`
 	Woke         bool   `json:"woke_agent"`
+	WokeAt       int64  `json:"woke_ms,omitempty"`
 	CountsFail   bool   `json:"-"`
 	Input        string `json:"-"`
 	Snapshot     string `json:"-"`
@@ -63,15 +92,23 @@ type Run struct {
 	Stalled      bool   `json:"stalled,omitempty"`
 }
 
-const cols = `run_id,agent,schedule,scheduled_for,trigger,lane,status,reason,phase,exec_id,dir,created,started,ended,deadline,exit_code,woke,counts_failure,input,snapshot,output,detail`
+const cols = `run_id,agent,schedule,scheduled_for,trigger,lane,status,reason,phase,exec_id,dir,created,started,ended,deadline,exit_code,woke,counts_failure,input,snapshot,output,detail,woke_at`
 
 func (r *Run) args() []any {
-	return []any{r.RunID, r.Agent, r.Schedule, r.ScheduledFor, r.Trigger, r.Lane, r.Status, r.Reason, r.Phase, r.ExecID, r.Dir, r.Created, r.Started, r.Ended, r.Deadline, r.ExitCode, r.Woke, r.CountsFail, r.Input, r.Snapshot, r.Output, r.Detail}
+	return []any{r.RunID, r.Agent, r.Schedule, r.ScheduledFor, r.Trigger, r.Lane, r.Status, r.Reason, r.Phase, r.ExecID, r.Dir, r.Created, r.Started, r.Ended, r.Deadline, r.ExitCode, r.Woke, r.CountsFail, r.Input, r.Snapshot, r.Output, r.Detail, r.WokeAt}
 }
 
 // Insert reports false when this run already exists: the slot was handled before.
-func (d *DB) Insert(r *Run) (bool, error) {
-	x, err := d.Exec(`INSERT OR IGNORE INTO runs(`+cols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.args()...)
+func (d *DB) Insert(r *Run) (bool, error) { return insert(d, r) }
+
+type execer interface {
+	Exec(string, ...any) (sql.Result, error)
+}
+
+const values = `(` + cols + `) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+
+func insert(d execer, r *Run) (bool, error) {
+	x, err := d.Exec(`INSERT OR IGNORE INTO runs`+values, r.args()...)
 	if err != nil {
 		return false, err
 	}
@@ -79,9 +116,52 @@ func (d *DB) Insert(r *Run) (bool, error) {
 	return n == 1, nil
 }
 
-func (d *DB) Save(r *Run) error {
-	_, err := d.Exec(`INSERT OR REPLACE INTO runs(`+cols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.args()...)
+func (d *DB) Save(r *Run) error { return save(d, r) }
+
+func save(d execer, r *Run) error {
+	_, err := d.Exec(`INSERT OR REPLACE INTO runs`+values, r.args()...)
 	return err
+}
+
+// InsertWithEvents stores a run and hands it these events, or does neither.
+func (d *DB) InsertWithEvents(r *Run, evs []Event) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if ok, err := insert(tx, r); err != nil {
+		return err
+	} else if !ok {
+		return fmt.Errorf("run %s already exists", r.RunID)
+	}
+	for _, v := range evs {
+		x, err := tx.Exec(`UPDATE events SET run_id=? WHERE agent=? AND schedule=? AND event_id=? AND run_id=''`, r.RunID, r.Agent, r.Schedule, v.ID)
+		if err != nil {
+			return err
+		}
+		if n, err := x.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("event %s is no longer pending", v.ID)
+		}
+	}
+	return tx.Commit()
+}
+
+// SaveAndRelease stores a run that never reached the agent and makes its
+// events pending again, or does neither.
+func (d *DB) SaveAndRelease(r *Run) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := save(tx, r); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE events SET run_id='' WHERE run_id=?`, r.RunID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (d *DB) Runs(where string, args ...any) ([]*Run, error) {
@@ -93,7 +173,7 @@ func (d *DB) Runs(where string, args ...any) ([]*Run, error) {
 	out := []*Run{}
 	for rows.Next() {
 		r := &Run{}
-		if err := rows.Scan(&r.RunID, &r.Agent, &r.Schedule, &r.ScheduledFor, &r.Trigger, &r.Lane, &r.Status, &r.Reason, &r.Phase, &r.ExecID, &r.Dir, &r.Created, &r.Started, &r.Ended, &r.Deadline, &r.ExitCode, &r.Woke, &r.CountsFail, &r.Input, &r.Snapshot, &r.Output, &r.Detail); err != nil {
+		if err := rows.Scan(&r.RunID, &r.Agent, &r.Schedule, &r.ScheduledFor, &r.Trigger, &r.Lane, &r.Status, &r.Reason, &r.Phase, &r.ExecID, &r.Dir, &r.Created, &r.Started, &r.Ended, &r.Deadline, &r.ExitCode, &r.Woke, &r.CountsFail, &r.Input, &r.Snapshot, &r.Output, &r.Detail, &r.WokeAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

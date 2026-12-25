@@ -76,7 +76,7 @@ func (e *env) addAgent(a, image string) {
 	for _, s := range []string{"schedule", "status", "runs"} {
 		os.MkdirAll(filepath.Join(d, s), 0o755)
 	}
-	out, err := exec.Command("docker", "run", "-d", "--init", "--name", e.ctr(a), "--label", label, "--network", "none", "--user", "1000:1000",
+	out, err := exec.Command("docker", "run", "-d", "--init", "--name", e.ctr(a), "--label", label, "--network", "none", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
 		"-v", d+"/schedule:/schedule", "-v", d+"/status:/schedule-status:ro", "-v", d+"/runs:/schedule-run", "-v", e.bin+":/schedule-bin:ro",
 		image, "sleep", "infinity").CombinedOutput()
 	if err != nil {
@@ -95,7 +95,7 @@ func (e *env) config(over map[string]string) {
 	var b strings.Builder
 	b.WriteString("version: 2\nmax_concurrent: 64\nagents:\n")
 	for _, a := range e.agents {
-		fmt.Fprintf(&b, "  - id: %s\n    container: %s\n    user: \"1000\"\n    command: %s\n    limits:\n", a, e.ctr(a), command)
+		fmt.Fprintf(&b, "  - id: %s\n    container: %s\n    user: \"%d\"\n    command: %s\n    limits:\n", a, e.ctr(a), os.Getuid(), command)
 		for k, v := range l {
 			fmt.Fprintf(&b, "      %s: %s\n", k, v)
 		}

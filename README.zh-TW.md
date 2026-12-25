@@ -141,9 +141,35 @@ rm -rf "$WAKEBELL_DIR"
 
 `deploy/push-host.sh 主機` 會用 SSH 把程式裝到遠端的 `~/dockerFiles/wakebell`，並設成開機自動啟動的 systemd 使用者服務。主機要先執行過 `loginctl enable-linger`，並放好 `~/dockerFiles/wakebell/data/config/agents.yaml`。
 
+## 用 Docker 執行
+
+排程器也可以放在容器裡執行，不必安裝 Go。映像會在第一版 `v0.1.0` 發布到 `ghcr.io/mesak/wakebell`；在那之前，請在 repo 根目錄自行建立：
+
+```bash
+docker build -t ghcr.io/mesak/wakebell .
+```
+
+[`examples/compose/`](examples/compose/) 會啟動排程器和一個示範 Agent：
+
+```bash
+cd examples/compose
+mkdir -p data
+printf 'UID_GID=%s:%s\nDOCKER_GID=%s\n' "$(id -u)" "$(id -g)" "$(stat -c %g /var/run/docker.sock)" > .env
+docker compose up -d
+docker compose exec wakebell wakebell agents.list
+```
+
+接著照[快速上手](#快速上手)的步驟 ④ 寫一份排程，容器名稱改用 `wakebell-compose-demo`。其他指令的執行方式和上面的 `agents.list` 一樣。要清掉示範，執行 `docker compose down` 再刪除 `data`。
+
+`data` 要自己先建好，否則 Docker 會建成 root 擁有。自己的 Agent 映像只要加一行，就有驗證器和執行監督程式，不必再掛載 `/schedule-bin`：
+
+```dockerfile
+COPY --from=ghcr.io/mesak/wakebell /schedule-bin /schedule-bin
+```
+
 ## 安全須知
 
-- 不要把 `docker.sock` 或 `wakebell.sock` 掛進 Agent 容器，否則 Agent 等於能控制主機。
+- 不要把 `docker.sock` 或 `wakebell.sock` 掛進 Agent 容器，否則 Agent 等於能控制主機。只有排程器自己的容器需要 `docker.sock`。
 - `max_runs_per_day` 只限制喚醒次數，不是費用上限；費用要在模型供應商那邊設定。
 - Agent 能寫滿 `schedule/` 與 `runs/` 所在的硬碟，正式使用請放在有配額的檔案系統。
 

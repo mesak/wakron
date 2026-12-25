@@ -18,7 +18,7 @@
 | `$WAKEBELL_DIR/agents/<id>/schedule` | `/schedule` | 可寫 |
 | `$WAKEBELL_DIR/agents/<id>/runs` | `/schedule-run` | 可寫 |
 | `$WAKEBELL_DIR/agents/<id>/status` | `/schedule-status` | 唯讀 |
-| 編譯出來的 `bin/` | `/schedule-bin` | 唯讀 |
+| 編譯出來的 `bin/`；映像裡[已經有](../README.zh-TW.md#用-docker-執行)就不用掛 | `/schedule-bin` | 唯讀 |
 
 **不要把 `docker.sock` 或 `wakebell.sock` 掛進 Agent 容器**，否則 Agent 等於能控制主機。
 

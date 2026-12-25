@@ -1,0 +1,7 @@
+version: 2
+agents:
+  - id: demo
+    container: wakebell-compose-demo
+    command: ["sh", "-c", "echo I received this task:; cat"]
+    limits:
+      min_interval: 10s

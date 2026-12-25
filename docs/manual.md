@@ -18,7 +18,7 @@ For the person who sets up and runs WakeBell. If you have not run it yet, start 
 | `$WAKEBELL_DIR/agents/<id>/schedule` | `/schedule` | read-write |
 | `$WAKEBELL_DIR/agents/<id>/runs` | `/schedule-run` | read-write |
 | `$WAKEBELL_DIR/agents/<id>/status` | `/schedule-status` | read-only |
-| the `bin/` folder you built | `/schedule-bin` | read-only |
+| the `bin/` folder you built, unless your image [already contains it](../README.md#run-with-docker) | `/schedule-bin` | read-only |
 
 **Never mount `docker.sock` or `wakebell.sock` into an agent container.** Either one would let the agent control the host.
 

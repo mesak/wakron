@@ -1,0 +1,32 @@
+# WakeBell and one demo agent. See "Run with Docker" in the README.
+services:
+  wakebell:
+    image: ghcr.io/mesak/wakebell
+    user: "${UID_GID:?set UID_GID, see the README}"
+    group_add: ["${DOCKER_GID:?set DOCKER_GID, see the README}"]
+    network_mode: none
+    restart: unless-stopped
+    volumes:
+      # This gives the scheduler control of the host. Never mount it into an agent.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./data:/data
+      - ./config:/data/config:ro
+
+  demo:
+    container_name: wakebell-compose-demo
+    build:
+      dockerfile_inline: |
+        FROM alpine:3
+        COPY --from=ghcr.io/mesak/wakebell /schedule-bin /schedule-bin
+    command: ["sleep", "infinity"]
+    init: true
+    user: "${UID_GID}"
+    network_mode: none
+    restart: unless-stopped
+    # The scheduler creates the folders below, so it must be ready first.
+    depends_on:
+      wakebell: {condition: service_healthy}
+    volumes:
+      - ./data/agents/demo/schedule:/schedule
+      - ./data/agents/demo/runs:/schedule-run
+      - ./data/agents/demo/status:/schedule-status:ro

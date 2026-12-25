@@ -141,9 +141,35 @@ Set `WAKEBELL_DIR`, then run `wakebell METHOD name=value`.
 
 `deploy/push-host.sh HOST` installs WakeBell over SSH into `~/dockerFiles/wakebell` on the remote host, as a systemd user service that starts at boot. First run `loginctl enable-linger` on that host and create `~/dockerFiles/wakebell/data/config/agents.yaml`.
 
+## Run with Docker
+
+The scheduler can also run in a container, so you do not need Go. The image will be published as `ghcr.io/mesak/wakebell` with the first release, `v0.1.0`. Until then, build it yourself from the repository root:
+
+```bash
+docker build -t ghcr.io/mesak/wakebell .
+```
+
+[`examples/compose/`](examples/compose/) starts the scheduler and a demo agent:
+
+```bash
+cd examples/compose
+mkdir -p data
+printf 'UID_GID=%s:%s\nDOCKER_GID=%s\n' "$(id -u)" "$(id -g)" "$(stat -c %g /var/run/docker.sock)" > .env
+docker compose up -d
+docker compose exec wakebell wakebell agents.list
+```
+
+Then write a schedule as in step 4 of the [quick start](#quick-start), using the container name `wakebell-compose-demo`. Run other commands the same way as `agents.list` above. To remove the demo, run `docker compose down` and delete `data`.
+
+Create `data` yourself first; otherwise Docker creates it owned by root. In your own agent image, one line adds the validator and the run supervisor, so you do not need to mount `/schedule-bin`:
+
+```dockerfile
+COPY --from=ghcr.io/mesak/wakebell /schedule-bin /schedule-bin
+```
+
 ## Security
 
-- Never mount `docker.sock` or `wakebell.sock` into an agent container. Either one would let the agent control the host.
+- Never mount `docker.sock` or `wakebell.sock` into an agent container. Either one would let the agent control the host. Only the scheduler's own container needs `docker.sock`.
 - `max_runs_per_day` limits wake-ups, not cost. Set a spending limit with your model provider.
 - An agent can fill the disk that holds `schedule/` and `runs/`. For production, use a file system with quotas.
 

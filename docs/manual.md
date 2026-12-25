@@ -1,0 +1,99 @@
+# WakeBell operations manual
+
+English | [繁體中文](manual.zh-TW.md)
+
+For the person who sets up and runs WakeBell. If you have not run it yet, start with the [quick start](../README.md#quick-start). The agent itself needs [`CLAUDE.md`](../examples/claude-agent/CLAUDE.md) instead.
+
+## 1. Connect your agent
+
+### Container requirements
+
+- It is a Linux container that stays running and is started with `--init`.
+- It runs as the same UID as the scheduler.
+- You start the scheduler first, because it creates the folders to mount.
+- It has these four mounts:
+
+| On the host | In the container | Access |
+|---|---|---|
+| `$WAKEBELL_DIR/agents/<id>/schedule` | `/schedule` | read-write |
+| `$WAKEBELL_DIR/agents/<id>/runs` | `/schedule-run` | read-write |
+| `$WAKEBELL_DIR/agents/<id>/status` | `/schedule-status` | read-only |
+| the `bin/` folder you built | `/schedule-bin` | read-only |
+
+**Never mount `docker.sock` or `wakebell.sock` into an agent container.** Either one would let the agent control the host.
+
+### The wake-up command
+
+`command` in `agents.yaml` runs at each wake-up:
+
+- The task arrives on stdin; the report goes to stdout.
+- It must run unattended and never stop to ask for confirmation.
+- The exit code gives the outcome: `0` done, `10` nothing to do, `20` a person is needed, anything else is a failure.
+
+Many agent CLIs cannot choose their exit code. The example wrapper [`agent-run`](../examples/claude-agent/agent-run) asks the agent to end with `RESULT: done`, `RESULT: nothing` or `RESULT: blocked`, then turns that line into an exit code. Repeat the request after every task: when it is only in the rules file, agents sometimes forget it.
+
+### Example: Claude Code
+
+```sh
+cd examples/claude-agent
+docker build -t wakebell-claude .
+claude setup-token      # creates a token for the container
+./save-token.sh         # paste it; saved to ~/.config/wakebell/claude.env
+./up.sh                 # starts the scheduler and the container; data is in ~/wakebell-claude
+```
+
+- Build WakeBell with `./build.sh` first. The example assumes your UID is 1000.
+- Logging in with `claude setup-token` has not been tested yet. Earlier runs used a short-lived token.
+- The agent in the container can read this token.
+- It uses Haiku and at most 0.50 USD per run. To change that, set `AGENT_MODEL` and `AGENT_MAX_USD` in the token file before you run `up.sh`.
+
+For another agent, put the scheduling part of `CLAUDE.md` in its own rules file. Without it, the agent does not know how to edit its schedule.
+
+Keep keys in the container's environment, never in the YAML. Set a spending limit with your model provider; WakeBell only limits the number of wake-ups.
+
+## 2. Configure `agents.yaml`
+
+The file is `$WAKEBELL_DIR/config/agents.yaml`. After a change, run `wakebell config.reload`. If the file has an error, the command reports it and the old configuration stays active.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id`, `container`, `command` | yes | Agent name, container name, wake-up command |
+| `user`, `workdir` | no | User and working folder for the command |
+| `timezone` | no | Default `Asia/Taipei` |
+| `limits` | no | See the [table of defaults](../README.md#connect-a-real-agent) |
+
+The top-level `max_concurrent` limits how many runs the whole host does at once. The default is 8.
+
+A check every 5 minutes is 288 wake-ups a day, well above the default `max_runs_per_day` of 48. Raise the limit, or use a `guard`: when it finds nothing to do, the run does not count.
+
+## 3. Commands
+
+The [README](../README.md#commands) lists every command. Also useful to know:
+
+- `name=@file` reads the value from a file.
+- For `file.put`, set `expected_sha256` to the `sha256` that `file.get` returned. If the file has changed since then you get `CONFLICT`; read it again and redo the edit.
+- To restore an earlier version, take its content from `file.history` and write it back with `file.put`.
+- The CLI exits with `0` for success, `1` if the request was refused, `2` for bad arguments, and `3` if it cannot reach the scheduler.
+
+## 4. Troubleshooting
+
+Start with `schedules.list`. `errors` shows problems in the schedule file, and `state` shows the state of each schedule.
+
+| You see | Cause | What to do |
+|---|---|---|
+| Something in `errors` | The file is invalid; the last valid version is still running | Fix the lines it names |
+| `tripped` | The schedule failed several times in a row | Look at `runs.list status=failure`, fix the cause, then run `schedule.resume` |
+| `paused`, reason blocked | The agent reported that a person is needed | Deal with it, then run `schedule.resume` |
+| Agent has `paused: true` | Paused by hand, too many failures that day, or a process that could not be killed | Check `reason`. For a stuck process, restart the container. Then run `agent.resume` |
+| `policy_blocked` | The schedule is over the current limits | Change the schedule or raise `limits` |
+| `container_unavailable` | The container is not running | Run `docker start`; wake-ups then continue on their own |
+| `skipped: overlap` | The previous run has not finished | Use a longer interval |
+| `skipped: guard_false` | The guard found nothing to do | Nothing; this is normal |
+| File not found or permission denied | The mounted folders are owned by root, or the UIDs differ | Check the owner of `agents/<id>/` and the `user` setting |
+
+## 5. Maintenance
+
+- **Stop or update**: send the scheduler `SIGTERM`. Running tasks continue, and the scheduler picks them up when it starts again.
+- **Back up**: stop the scheduler, then copy the whole data folder, or at least `config/`, `agents/*/schedule/` and `state/`.
+- **Retention**: run records and output are kept for 30 days.
+- **Start at boot**: see [Run as a service](../README.md#run-as-a-service).

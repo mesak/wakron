@@ -115,6 +115,8 @@ Any `limits` you leave out use these defaults:
 | `max_consecutive_failures` | 3 | Failures in a row before a schedule stops |
 | `max_failures_per_day` | 10 | Failures per day before the whole agent is paused |
 
+For container requirements, troubleshooting and maintenance, see the [operations manual](docs/manual.md).
+
 ## Commands
 
 Set `WAKEBELL_DIR`, then run `wakebell METHOD name=value`.

@@ -115,6 +115,8 @@ rm -rf "$WAKEBELL_DIR"
 | `max_consecutive_failures` | 3 | 單筆連錯幾次就停 |
 | `max_failures_per_day` | 10 | 整個 Agent 每天失敗幾次就暫停 |
 
+容器條件、故障排除與維護見[操作手冊](docs/manual.zh-TW.md)。
+
 ## 指令
 
 格式是 `wakebell 方法 名稱=值`，需先設好 `WAKEBELL_DIR`。

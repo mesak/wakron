@@ -163,3 +163,7 @@ SOAK=15m go test -tags e2e -count=1 -timeout 40m -run TestSoak ./test/e2e
 | `internal/docker` | Docker Engine API（只用 exec 相關功能） |
 | `internal/api` | Unix socket |
 | `cmd/wakebell-exec` | 容器內的執行監督 |
+
+## 授權
+
+[MIT](LICENSE)

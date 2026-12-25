@@ -1,0 +1,7 @@
+version: 2
+schedules:
+  - id: abc
+    name: 測試
+    prompt: hi
+    schedule: {every: 5m}
+    timeout: &x 5m

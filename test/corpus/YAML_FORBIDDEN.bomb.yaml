@@ -1,0 +1,3 @@
+a: &a [x,x]
+b: &b [*a,*a]
+version: 2

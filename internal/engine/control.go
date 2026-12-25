@@ -1,0 +1,348 @@
+package engine
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"wakebell/internal/spec"
+	"wakebell/internal/store"
+)
+
+type Err struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Details any    `json:"details,omitempty"`
+}
+
+func (e *Err) Error() string { return e.Code + ": " + e.Message }
+
+func bad(code, f string, a ...any) *Err { return &Err{Code: code, Message: fmt.Sprintf(f, a...)} }
+
+type SchedView struct {
+	ID      string       `json:"id"`
+	Name    string       `json:"name"`
+	State   string       `json:"state"`
+	Reason  string       `json:"reason,omitempty"`
+	NextRun *string      `json:"next_run"`
+	LastRun *RunView     `json:"last_run"`
+	Current *RunView     `json:"current_run,omitempty"`
+	Fails   int          `json:"consecutive_failures"`
+	Errors  []spec.Issue `json:"errors,omitempty"`
+}
+
+type RunView struct {
+	RunID   string `json:"run_id"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason,omitempty"`
+	Trigger string `json:"trigger"`
+	Started string `json:"started_at,omitempty"`
+	Ended   string `json:"ended_at,omitempty"`
+	Output  string `json:"output,omitempty"`
+	Detail  string `json:"detail,omitempty"`
+	Stalled bool   `json:"stalled,omitempty"`
+}
+
+func (a *agent) ts(ms int64) string {
+	if ms == 0 {
+		return ""
+	}
+	return time.UnixMilli(ms).In(a.loc).Format(time.RFC3339)
+}
+
+func clip(s string, n int) string {
+	if len(s) > n {
+		return "…" + s[len(s)-n:]
+	}
+	return s
+}
+
+func (a *agent) view(r *store.Run, out int) *RunView {
+	return &RunView{r.RunID, r.Status, r.Reason, r.Trigger, a.ts(r.Started), a.ts(r.Ended), clip(r.Output, out), clip(r.Detail, 1000), r.Stalled}
+}
+
+func (e *Engine) views(a *agent) []SchedView {
+	out := []SchedView{}
+	if a.active == nil {
+		return out
+	}
+	for _, s := range a.active.Schedules {
+		st := a.states[s.ID]
+		v := SchedView{ID: s.ID, Name: s.Name, State: e.state(a, s), Fails: st.Fails, Errors: a.policy[s.ID]}
+		if v.State == "paused" {
+			v.Reason = firstOf(a.reason, st.Paused)
+		}
+		if v.State == "active" && s.On == "" {
+			if n := s.Next(time.UnixMilli(st.Cursor), time.UnixMilli(st.Anchor)); !n.IsZero() {
+				x := n.In(a.loc).Format(time.RFC3339)
+				v.NextRun = &x
+			}
+		}
+		if r := a.last[s.ID]; r != nil {
+			v.LastRun = a.view(r, 200)
+		}
+		if r := a.running[s.ID]; r != nil {
+			v.Current = a.view(r, 0)
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+func (e *Engine) publish(a *agent, now time.Time) {
+	a.dirty = false
+	iss := append([]spec.Issue{}, a.issues...)
+	for _, p := range a.policy {
+		iss = append(iss, p...)
+	}
+	d := e.path(a.cfg.ID, "status")
+	write := func(name string, v any) {
+		b, ok := v.([]byte)
+		if !ok {
+			b, _ = json.MarshalIndent(v, "", "  ")
+		}
+		if err := atomicWrite(filepath.Join(d, name), b); err != nil {
+			a.dirty = true
+		}
+	}
+	write("status.json", map[string]any{
+		"file_sha256": a.fileSHA, "active_sha256": a.activeSHA, "applied": a.fileSHA != "" && a.fileSHA == a.activeSHA,
+		"checked_at": a.checked.In(a.loc).Format(time.RFC3339), "updated_at": now.In(a.loc).Format(time.RFC3339),
+		"agent_paused": a.paused, "pause_reason": a.reason, "runs_today": e.wokenToday(a, now), "errors": iss, "schedules": e.views(a),
+	})
+	write("limits.json", a.cfg.Limits)
+	if a.activeRaw != nil {
+		write("active.yaml", a.activeRaw)
+	}
+	rs, _ := e.db.Runs(`agent=? ORDER BY created DESC, rowid DESC LIMIT 50`, a.cfg.ID)
+	vs := []*RunView{}
+	for _, r := range rs {
+		vs = append(vs, a.view(r, 4096))
+	}
+	write("runs.json", vs)
+}
+
+func atomicWrite(path string, b []byte) error {
+	tmp := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+"."+rnd())
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// MarkStalled flags long runs that stopped producing output. It never kills them.
+func (e *Engine) MarkStalled() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, a := range e.agents {
+		for _, r := range a.running {
+			if r.Status == "running" && r.Phase == "main" {
+				if s := e.ex.Stalled(r); s != r.Stalled {
+					r.Stalled, a.dirty = s, true
+				}
+			}
+		}
+	}
+}
+
+type Params struct {
+	Agent    string          `json:"agent_id"`
+	Schedule string          `json:"schedule_id"`
+	RunID    string          `json:"run_id"`
+	Event    string          `json:"event"`
+	EventID  string          `json:"event_id"`
+	Payload  json.RawMessage `json:"payload"`
+	Expected string          `json:"expected_sha256"`
+	Content  string          `json:"content"`
+	Status   string          `json:"status"`
+	Limit    int             `json:"limit"`
+}
+
+// Call handles one control request. Load reads agents.yaml for config.reload.
+func (e *Engine) Call(method string, p Params, load func() (*Config, error)) (any, error) {
+	if method == "config.reload" {
+		c, err := load()
+		if err != nil {
+			return nil, bad("CONFIG_INVALID", "%v", err)
+		}
+		if err := e.Reload(c); err != nil {
+			return nil, bad("CONFIG_INVALID", "%v", err)
+		}
+		return map[string]any{"agents": len(c.Agents)}, nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := e.Now()
+	if method == "agents.list" {
+		out := []map[string]any{}
+		for _, id := range e.order {
+			a := e.agents[id]
+			n := 0
+			if a.active != nil {
+				n = len(a.active.Schedules)
+			}
+			out = append(out, map[string]any{"id": id, "container": a.cfg.Container, "paused": a.paused, "reason": a.reason, "schedules": n, "active_runs": len(a.running), "runs_today": e.wokenToday(a, now), "file_applied": a.fileSHA == a.activeSHA, "errors": a.issues})
+		}
+		return out, nil
+	}
+	a := e.agents[p.Agent]
+	if a == nil {
+		return nil, bad("AGENT_NOT_FOUND", "no such agent")
+	}
+	find := func() (*spec.Schedule, *store.SchedState, error) {
+		s := a.active.Get(p.Schedule)
+		if s == nil {
+			return nil, nil, bad("SCHEDULE_NOT_FOUND", "no such active schedule")
+		}
+		return s, a.states[s.ID], nil
+	}
+	switch method {
+	case "schedules.list":
+		return map[string]any{"paused": a.paused, "reason": a.reason, "file_sha256": a.fileSHA, "active_sha256": a.activeSHA, "errors": a.issues, "schedules": e.views(a)}, nil
+	case "runs.list":
+		if p.Limit <= 0 || p.Limit > 1000 {
+			p.Limit = 50
+		}
+		q, args := `agent=?`, []any{p.Agent}
+		if p.Schedule != "" {
+			q, args = q+` AND schedule=?`, append(args, p.Schedule)
+		}
+		if p.Status != "" {
+			q, args = q+` AND status=?`, append(args, p.Status)
+		}
+		return e.db.Runs(q+` ORDER BY created DESC, rowid DESC LIMIT ?`, append(args, p.Limit)...)
+	case "runs.get":
+		rs, err := e.db.Runs(`agent=? AND run_id=?`, p.Agent, p.RunID)
+		if err != nil || len(rs) == 0 {
+			return nil, bad("RUN_NOT_FOUND", "no such run")
+		}
+		return rs[0], nil
+	case "run.now":
+		s, _, err := find()
+		if err != nil {
+			return nil, err
+		}
+		if a.paused {
+			return nil, bad("AGENT_PAUSED", "resume the agent first")
+		}
+		if a.running[s.ID] != nil {
+			return nil, bad("ALREADY_ACTIVE", "this schedule already has an active run")
+		}
+		r := e.newRun(a, s, now, "manual", "", now)
+		r.RunID += "-m" + rnd()
+		if _, err := e.db.Insert(r); err != nil {
+			return nil, err
+		}
+		e.enqueue(a, r)
+		return map[string]any{"run_id": r.RunID}, nil
+	case "run.cancel":
+		for _, r := range a.running {
+			if r.RunID != p.RunID {
+				continue
+			}
+			if r.Status == "queued" {
+				for i, q := range e.queue {
+					if q == r {
+						e.queue = append(e.queue[:i:i], e.queue[i+1:]...)
+						break
+					}
+				}
+				e.finish(a, r, "cancelled", "by_request", false)
+				return map[string]any{"cancelled": true}, nil
+			}
+			if err := e.ex.Cancel(a.cfg, r); err != nil {
+				return nil, bad("CANCEL_FAILED", "%v", err)
+			}
+			return map[string]any{"requested": true}, nil
+		}
+		return nil, bad("RUN_NOT_FOUND", "no such active run")
+	case "event.emit":
+		if p.Event == "" || p.EventID == "" {
+			return nil, bad("PARAMS_INVALID", "event and event_id are required")
+		}
+		if len(p.Payload) > eventBytes {
+			return nil, bad("PAYLOAD_TOO_LARGE", "payload is limited to %d bytes", eventBytes)
+		}
+		subs, added := []string{}, 0
+		if a.active != nil {
+			for _, s := range a.active.Schedules {
+				if s.On != p.Event || !s.Enabled {
+					continue
+				}
+				if e.db.Count(`SELECT count(*) FROM events WHERE agent=? AND schedule=? AND run_id=''`, p.Agent, s.ID) >= maxPending {
+					return nil, bad("EVENT_QUEUE_FULL", "too many pending events")
+				}
+				x, err := e.db.Exec(`INSERT OR IGNORE INTO events(agent,schedule,event_id,name,payload,received) VALUES(?,?,?,?,?,?)`, p.Agent, s.ID, p.EventID, p.Event, string(p.Payload), now.UnixMilli())
+				if err != nil {
+					return nil, err
+				}
+				n, _ := x.RowsAffected()
+				added += int(n)
+				a.pending[s.ID] = true
+				subs = append(subs, s.ID)
+			}
+		}
+		if len(subs) == 0 {
+			return nil, bad("NO_SUBSCRIBER", "no enabled schedule listens to this event")
+		}
+		return map[string]any{"accepted": added > 0, "duplicate": added == 0, "schedules": subs}, nil
+	case "agent.pause":
+		e.pause(a, "by_human")
+		return map[string]any{"paused": true}, nil
+	case "agent.resume":
+		a.paused, a.reason, a.failSince, a.dirty = false, "", now.UnixMilli(), true
+		_, err := e.db.Exec(`UPDATE agents SET paused=0, reason='', failures_since=? WHERE agent=?`, a.failSince, p.Agent)
+		return map[string]any{"paused": false}, err
+	case "schedule.pause", "schedule.resume":
+		s, st, err := find()
+		if err != nil {
+			return nil, err
+		}
+		st.Paused, a.dirty = "by_human", true
+		if method == "schedule.resume" {
+			st.Paused, st.Tripped, st.Fails = "", false, 0
+			a.blocked[s.ID] = true
+		}
+		return map[string]any{"paused": st.Paused != ""}, e.db.SaveSched(p.Agent, s.ID, st)
+	case "file.get":
+		b, err := ReadUntrusted(e.path(p.Agent, "schedule", "schedules.yaml"), spec.MaxFileBytes)
+		if err != nil {
+			return nil, bad("FILE_UNREADABLE", "%v", err)
+		}
+		return map[string]any{"content": string(b), "sha256": spec.SHA(b), "active_sha256": a.activeSHA}, nil
+	case "file.put":
+		path := e.path(p.Agent, "schedule", "schedules.yaml")
+		cur := ""
+		if b, err := ReadUntrusted(path, spec.MaxFileBytes); err == nil {
+			cur = spec.SHA(b)
+		}
+		if cur != p.Expected {
+			return nil, &Err{"CONFLICT", "the file changed; read it again", map[string]string{"sha256": cur}}
+		}
+		if _, iss := spec.Parse([]byte(p.Content), a.cfg.Limits, a.active, now); len(iss) > 0 {
+			return nil, &Err{"VALIDATION_FAILED", "nothing was written", iss}
+		}
+		if err := atomicWrite(path, []byte(p.Content)); err != nil {
+			return nil, err
+		}
+		e.apply(a, []byte(p.Content), now)
+		return map[string]any{"sha256": a.activeSHA, "applied": a.activeSHA == spec.SHA([]byte(p.Content))}, nil
+	case "file.history":
+		return e.db.Versions(p.Agent, 50), nil
+	}
+	return nil, bad("METHOD_NOT_FOUND", "unknown method")
+}
+
+// StallAfter must not take the lock: MarkStalled already holds it.
+func (e *Engine) StallAfter(agent string) time.Duration {
+	if a := e.agents[agent]; a != nil {
+		return a.cfg.Limits.StallAfter.D()
+	}
+	return time.Hour
+}

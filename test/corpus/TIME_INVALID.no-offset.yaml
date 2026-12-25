@@ -1,0 +1,6 @@
+version: 2
+schedules:
+  - id: abc
+    name: 測試
+    prompt: hi
+    schedule: {at: "2036-01-01T00:00:00"}

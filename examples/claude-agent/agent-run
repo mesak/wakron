@@ -2,7 +2,7 @@
 # Called by the scheduler: task on stdin, report on stdout, outcome as exit code.
 # `claude -p` cannot choose its exit code, so the agent ends with a RESULT line.
 # The rule is repeated after every task: from CLAUDE.md alone it gets forgotten.
-out=$({ cat; printf '\n\n---\n你的最後一行輸出必須是 RESULT: done、RESULT: nothing 或 RESULT: blocked（需要人處理）。\n'; } | claude -p --model "${AGENT_MODEL:-haiku}" --no-session-persistence \
+out=$({ cat; printf '\n\n---\nThe last line of your output must be RESULT: done, RESULT: nothing, or RESULT: blocked (a person is needed).\n'; } | claude -p --model "${AGENT_MODEL:-haiku}" --no-session-persistence \
   --max-budget-usd "${AGENT_MAX_USD:-0.50}" \
   --permission-mode dontAsk --add-dir /schedule --add-dir /schedule-status \
   --allowedTools Bash Read Write Edit Glob Grep)

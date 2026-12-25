@@ -1,19 +1,21 @@
 # WakeBell
 
-在容器外獨立運作的 Agent 排程服務。Agent 直接改自己的 `schedules.yaml`，排程器驗證、計時，再用 Docker 喚醒它。
+English | [繁體中文](README.zh-TW.md)
 
-**狀態：概念驗證**，尚未用於正式環境。
+A scheduler for AI agents that runs outside their containers. An agent edits its own `schedules.yaml`; WakeBell validates it, keeps time, and wakes the agent through Docker.
 
-- **Agent 自己安排何時醒來**：固定時間、間隔、單次預約，或外部事件。
-- **管理者設定上限**：最短間隔、每日次數、執行時間與失敗熔斷都放在 Agent 碰不到的檔案。
-- **寫錯不會停擺**：整份檔案驗證通過才套用，否則沿用上一版。
-- **排程器重啟不影響執行中的任務**：重啟後接回，不重複執行。
+**Status: proof of concept.** Not yet used in production.
 
-## 快速上手
+- **Agents decide when to wake up**: at fixed times, at intervals, once at a given time, or on an external event.
+- **You set the limits**: minimum interval, runs per day, run time and failure cut-offs live in a file the agent cannot reach.
+- **A bad edit does not stop the schedule**: a file is applied only if all of it is valid. Otherwise the previous version stays active.
+- **Restarting the scheduler does not interrupt running tasks**: it picks them up again and does not run them twice.
 
-需要 Linux、Docker、Go，且目前使用者能執行 `docker`。這裡用一個只會回話的假 Agent，不花模型額度。
+## Quick start
 
-**① 編譯並建立設定**
+You need Linux, Docker and Go, and your user must be able to run `docker`. This demo uses a fake agent that only echoes its task, so it costs no model usage.
+
+**1. Build and configure**
 
 ```bash
 git clone https://github.com/mesak/wakebell.git && cd wakebell && ./build.sh
@@ -26,22 +28,22 @@ agents:
   - id: demo
     container: wakebell-demo-agent
     user: "$(id -u)"
-    command: ["sh", "-c", "echo 我收到任務：; cat"]
+    command: ["sh", "-c", "echo I received this task:; cat"]
     limits:
       min_interval: 10s
 YAML
 ```
 
-**② 啟動排程器**
+**2. Start the scheduler**
 
-要先啟動排程器，再建立容器：資料夾由它建立，順序反了 Docker 會建成 root 擁有。
+Start it before you create the container, because it creates the folders to mount. In the other order, Docker creates them owned by root.
 
 ```bash
 nohup wakebell serve > "$WAKEBELL_DIR/wakebell.log" 2>&1 &
 sleep 2; cat "$WAKEBELL_DIR/wakebell.log"
 ```
 
-**③ 建立 Agent 容器**
+**3. Create the agent container**
 
 ```bash
 A="$WAKEBELL_DIR/agents/demo"
@@ -53,7 +55,7 @@ docker run -d --init --name wakebell-demo-agent --user "$(id -u)" \
   alpine:3 sleep infinity
 ```
 
-**④ 以 Agent 的身分寫一份排程**
+**4. Write a schedule, as the agent would**
 
 ```bash
 docker exec -i wakebell-demo-agent sh -c '
@@ -62,17 +64,17 @@ cat > /schedule/.draft.yaml
 version: 2
 schedules:
   - id: hello
-    name: 打招呼
+    name: Say hello
     schedule: {every: 10s}
-    prompt: 說聲早安。
+    prompt: Say good morning.
   - id: on-order
-    name: 新訂單
+    name: New order
     schedule: {on: new-order, debounce: 1s}
-    prompt: 處理這筆訂單。
+    prompt: Process this order.
 YAML
 ```
 
-**⑤ 看結果，再送一個事件叫醒它**
+**5. Send an event, then check the results**
 
 ```bash
 sleep 12
@@ -81,9 +83,9 @@ sleep 3
 wakebell runs.list agent_id=demo limit=3
 ```
 
-看到 `"status": "success"`，且 `output` 有任務內容，就成功了。
+It works if you see `"status": "success"` and the task text in `output`.
 
-**⑥ 清掉示範**
+**6. Remove the demo**
 
 ```bash
 docker rm -f wakebell-demo-agent
@@ -91,83 +93,83 @@ kill %1; sleep 1
 rm -rf "$WAKEBELL_DIR"
 ```
 
-## 接上真實的 Agent
+## Connect a real agent
 
-[`examples/claude-agent/`](examples/claude-agent/) 是 Claude Code 的範例；其中的 [`CLAUDE.md`](examples/claude-agent/CLAUDE.md) 說明 Agent 如何修改排程與回報結果，可用於其他 Agent。
+[`examples/claude-agent/`](examples/claude-agent/) runs Claude Code. Its [`CLAUDE.md`](examples/claude-agent/CLAUDE.md) tells the agent how to edit its schedule and report results; you can adapt it for other agents.
 
-`agents.yaml` 的 `command` 是每次喚醒時執行的指令：任務從 stdin 進來，stdout 是回報，結束碼 `0` 完成、`10` 沒事可做、`20` 需要人處理、其他為失敗。
+In `agents.yaml`, `command` is what runs at each wake-up. The task arrives on stdin and the report goes to stdout. The exit code gives the outcome: `0` done, `10` nothing to do, `20` a person is needed, anything else is a failure.
 
-`limits` 沒寫就用預設值：
+Any `limits` you leave out use these defaults:
 
-| 欄位 | 預設 | 意思 |
+| Field | Default | Meaning |
 |---|---|---|
-| `max_schedules` | 30 | 最多幾筆排程 |
-| `min_interval` | 5m | 最短間隔 |
-| `max_runs_per_day` | 48 | 整個 Agent 每天最多喚醒次數 |
-| `min_event_gap` | 10s | 事件喚醒的最短間隔 |
-| `default_timeout` | 10m | 排程沒寫 `timeout` 時使用 |
-| `lanes` | 見下 | 執行通道：同時數與最長時間 |
-| `queue_timeout` | 10m | 排隊超過就跳過 |
-| `stall_after` | 15m | 多久沒輸出就標示可能卡住，不會終止 |
-| `max_output_bytes` | 10485760 | 每次保存的輸出上限 |
-| `max_consecutive_failures` | 3 | 單筆連錯幾次就停 |
-| `max_failures_per_day` | 10 | 整個 Agent 每天失敗幾次就暫停 |
+| `max_schedules` | 30 | Most schedules an agent can have |
+| `min_interval` | 5m | Shortest interval |
+| `max_runs_per_day` | 48 | Most wake-ups per day for the whole agent |
+| `min_event_gap` | 10s | Shortest gap between event wake-ups |
+| `default_timeout` | 10m | Used when a schedule has no `timeout` |
+| `lanes` | `default`: 1 slot, up to 30m; `long`: 1 slot, up to 12h | How many runs at once, and for how long |
+| `queue_timeout` | 10m | A run that waits longer is skipped |
+| `stall_after` | 15m | Time without output before a run is marked as possibly stuck; it is not stopped |
+| `max_output_bytes` | 10485760 | Most output kept per run |
+| `max_consecutive_failures` | 3 | Failures in a row before a schedule stops |
+| `max_failures_per_day` | 10 | Failures per day before the whole agent is paused |
 
-## 指令
+## Commands
 
-格式是 `wakebell 方法 名稱=值`，需先設好 `WAKEBELL_DIR`。
+Set `WAKEBELL_DIR`, then run `wakebell METHOD name=value`.
 
-| 想做的事 | 指令 |
+| To do this | Run |
 |---|---|
-| 看所有 Agent | `agents.list` |
-| 看排程與下次時間 | `schedules.list agent_id=demo` |
-| 看紀錄 | `runs.list agent_id=demo schedule_id=hello status=failure limit=20` |
-| 看單次結果 | `runs.get agent_id=demo run_id=...` |
-| 立即執行 | `run.now agent_id=demo schedule_id=hello` |
-| 取消執行 | `run.cancel agent_id=demo run_id=...` |
-| 送事件 | `event.emit agent_id=demo event=new-order event_id=order-1 payload='{"id":1}'` |
-| 暫停／恢復 Agent | `agent.pause agent_id=demo`／`agent.resume agent_id=demo` |
-| 暫停／恢復單筆 | `schedule.pause agent_id=demo schedule_id=hello`／`schedule.resume ...` |
-| 讀排程檔 | `file.get agent_id=demo` |
-| 寫排程檔 | `file.put agent_id=demo expected_sha256=... content=@new.yaml` |
-| 看歷史版本 | `file.history agent_id=demo` |
-| 重新載入設定 | `config.reload` |
+| List agents | `agents.list` |
+| List schedules and next run times | `schedules.list agent_id=demo` |
+| List runs | `runs.list agent_id=demo schedule_id=hello status=failure limit=20` |
+| Show one run | `runs.get agent_id=demo run_id=...` |
+| Run now | `run.now agent_id=demo schedule_id=hello` |
+| Cancel a run | `run.cancel agent_id=demo run_id=...` |
+| Send an event | `event.emit agent_id=demo event=new-order event_id=order-1 payload='{"id":1}'` |
+| Pause or resume an agent | `agent.pause agent_id=demo` / `agent.resume agent_id=demo` |
+| Pause or resume a schedule | `schedule.pause agent_id=demo schedule_id=hello` / `schedule.resume ...` |
+| Read the schedule file | `file.get agent_id=demo` |
+| Write the schedule file | `file.put agent_id=demo expected_sha256=... content=@new.yaml` |
+| Show earlier versions | `file.history agent_id=demo` |
+| Reload the configuration | `config.reload` |
 
-## 裝成常駐服務
+## Run as a service
 
-`deploy/push-host.sh 主機` 會用 SSH 把程式裝到遠端的 `~/dockerFiles/wakebell`，並設成開機自動啟動的 systemd 使用者服務。主機要先執行過 `loginctl enable-linger`，並放好 `~/dockerFiles/wakebell/data/config/agents.yaml`。
+`deploy/push-host.sh HOST` installs WakeBell over SSH into `~/dockerFiles/wakebell` on the remote host, as a systemd user service that starts at boot. First run `loginctl enable-linger` on that host and create `~/dockerFiles/wakebell/data/config/agents.yaml`.
 
-## 安全須知
+## Security
 
-- 不要把 `docker.sock` 或 `wakebell.sock` 掛進 Agent 容器，否則 Agent 等於能控制主機。
-- `max_runs_per_day` 只限制喚醒次數，不是費用上限；費用要在模型供應商那邊設定。
-- Agent 能寫滿 `schedule/` 與 `runs/` 所在的硬碟，正式使用請放在有配額的檔案系統。
+- Never mount `docker.sock` or `wakebell.sock` into an agent container. Either one would let the agent control the host.
+- `max_runs_per_day` limits wake-ups, not cost. Set a spending limit with your model provider.
+- An agent can fill the disk that holds `schedule/` and `runs/`. For production, use a file system with quotas.
 
-## 已知限制
+## Known limits
 
-單機執行；沒有自動重試。通知、網頁介面與任務內容不屬於本專案，由 Agent 或外部程式負責。8 小時以上的連續執行、Docker 重啟與主機重開機尚未驗證。
+WakeBell runs on a single host and does not retry failed runs. Notifications, a web interface and the content of tasks are out of scope; the agent or other programs handle them. Runs longer than 8 hours, Docker restarts and host reboots have not been verified yet.
 
-## 測試
+## Tests
 
 ```bash
-test/run-unit.sh                                             # 規則與 30 天模擬，約 1 分鐘
-go test -tags e2e -count=1 -parallel 10 ./test/e2e           # 真實容器場景，約 1 分鐘
+test/run-unit.sh                                             # rules and a 30-day simulation, about 1 minute
+go test -tags e2e -count=1 -parallel 10 ./test/e2e           # real containers, about 1 minute
 SOAK=15m go test -tags e2e -count=1 -timeout 40m -run TestSoak ./test/e2e
 ```
 
-容器測試只建立並刪除名稱以 `wbtest` 開頭的容器。
+The container tests only create and delete containers whose names start with `wbtest`.
 
-## 結構
+## Layout
 
-| 位置 | 內容 |
+| Path | Contents |
 |---|---|
-| `internal/spec` | YAML 規則；排程器與 `wakebell-check` 共用 |
-| `internal/engine` | 觸發、排隊、熔斷、事件、容器執行 |
+| `internal/spec` | YAML rules, shared by the scheduler and `wakebell-check` |
+| `internal/engine` | Triggers, queues, failure cut-offs, events, container runs |
 | `internal/store` | SQLite |
-| `internal/docker` | Docker Engine API（只用 exec 相關功能） |
+| `internal/docker` | Docker Engine API (exec features only) |
 | `internal/api` | Unix socket |
-| `cmd/wakebell-exec` | 容器內的執行監督 |
+| `cmd/wakebell-exec` | Supervises each run inside the container |
 
-## 授權
+## License
 
 [MIT](LICENSE)

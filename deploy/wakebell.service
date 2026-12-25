@@ -1,0 +1,13 @@
+[Unit]
+Description=WakeBell agent scheduler
+StartLimitIntervalSec=0
+
+[Service]
+Environment=WAKEBELL_DIR=%h/dockerFiles/wakebell/data
+ExecStart=%h/dockerFiles/wakebell/bin/wakebell serve
+Restart=always
+RestartSec=5
+# Running jobs live in the containers and continue without the scheduler.
+
+[Install]
+WantedBy=default.target

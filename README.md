@@ -133,6 +133,10 @@ rm -rf "$WAKEBELL_DIR"
 | 看歷史版本 | `file.history agent_id=demo` |
 | 重新載入設定 | `config.reload` |
 
+## 裝成常駐服務
+
+`deploy/push-host.sh 主機` 會用 SSH 把程式裝到遠端的 `~/dockerFiles/wakebell`，並設成開機自動啟動的 systemd 使用者服務。主機要先執行過 `loginctl enable-linger`，並放好 `~/dockerFiles/wakebell/data/config/agents.yaml`。
+
 ## 安全須知
 
 - 不要把 `docker.sock` 或 `wakebell.sock` 掛進 Agent 容器，否則 Agent 等於能控制主機。
@@ -141,7 +145,7 @@ rm -rf "$WAKEBELL_DIR"
 
 ## 已知限制
 
-單機執行；沒有網頁介面、通知、自動重試與開機自動啟動。8 小時以上的連續執行、Docker 重啟與主機重開機尚未測試。
+單機執行；沒有自動重試。通知、網頁介面與任務內容不屬於本專案，由 Agent 或外部程式負責。8 小時以上的連續執行、Docker 重啟與主機重開機尚未驗證。
 
 ## 測試
 

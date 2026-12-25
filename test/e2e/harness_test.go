@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"wakebell/internal/api"
-	"wakebell/internal/engine"
-	"wakebell/internal/store"
+	"wakron/internal/api"
+	"wakron/internal/engine"
+	"wakron/internal/store"
 )
 
 type env struct {
@@ -33,7 +33,7 @@ type env struct {
 // The fake agent saves everything it was told in $INPUT, then runs the prompt part.
 const command = `["sh", "-c", "f=/tmp/in.$$; cat > $f; sed '/^--- /,$d' $f > $f.sh; INPUT=$f exec sh $f.sh"]`
 
-const label = "wakebell-e2e=1"
+const label = "wakron-e2e=1"
 
 func setup(t *testing.T, limits map[string]string, agents ...string) *env {
 	return setupImage(t, "alpine:3", limits, agents...)
@@ -43,12 +43,12 @@ func setupImage(t *testing.T, image string, limits map[string]string, agents ...
 	t.Helper()
 	t.Parallel()
 	bin, _ := filepath.Abs("../../bin")
-	dir, err := os.MkdirTemp("", "wbtest")
+	dir, err := os.MkdirTemp("", "wrtest")
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := &env{T: t, dir: dir, bin: bin, limits: limits}
-	e.log, _ = os.Create(filepath.Join(dir, "wakebell.log"))
+	e.log, _ = os.Create(filepath.Join(dir, "wakron.log"))
 	t.Cleanup(func() {
 		e.kill(syscall.SIGTERM)
 		for _, a := range e.agents {
@@ -106,8 +106,8 @@ func (e *env) config(over map[string]string) {
 
 func (e *env) start() {
 	e.Helper()
-	e.cmd = exec.Command(filepath.Join(e.bin, "wakebell"), "serve")
-	e.cmd.Env = append(os.Environ(), "WAKEBELL_DIR="+e.dir)
+	e.cmd = exec.Command(filepath.Join(e.bin, "wakron"), "serve")
+	e.cmd.Env = append(os.Environ(), "WAKRON_DIR="+e.dir)
 	e.cmd.Stdout, e.cmd.Stderr = e.log, e.log
 	if err := e.cmd.Start(); err != nil {
 		e.Fatal(err)
@@ -118,7 +118,7 @@ func (e *env) start() {
 	})
 }
 
-func (e *env) sock() string { return filepath.Join(e.dir, "run", "wakebell.sock") }
+func (e *env) sock() string { return filepath.Join(e.dir, "run", "wakron.sock") }
 
 func (e *env) kill(s syscall.Signal) {
 	if e.cmd != nil {

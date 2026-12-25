@@ -15,23 +15,23 @@ import (
 	"time"
 	_ "time/tzdata"
 
-	"wakebell/internal/api"
-	"wakebell/internal/docker"
-	"wakebell/internal/engine"
-	"wakebell/internal/store"
+	"wakron/internal/api"
+	"wakron/internal/docker"
+	"wakron/internal/engine"
+	"wakron/internal/store"
 )
 
 const usage = `usage:
-  wakebell serve                      run the scheduler
-  wakebell METHOD [key=value ...]     call a running scheduler
+  wakron serve                      run the scheduler
+  wakron METHOD [key=value ...]     call a running scheduler
 
-  WAKEBELL_DIR sets the data directory (default ./data).
-  Example: wakebell run.now agent_id=alice schedule_id=daily-backup
-           wakebell file.put agent_id=alice expected_sha256=... content=@new.yaml
+  WAKRON_DIR sets the data directory (default ./data).
+  Example: wakron run.now agent_id=alice schedule_id=daily-backup
+           wakron file.put agent_id=alice expected_sha256=... content=@new.yaml
 `
 
 func main() {
-	dir := os.Getenv("WAKEBELL_DIR")
+	dir := os.Getenv("WAKRON_DIR")
 	if dir == "" {
 		dir = "data"
 	}
@@ -81,7 +81,7 @@ func client(dir, method string, args []string) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	res, e, err := api.Call(filepath.Join(dir, "run", "wakebell.sock"), method, p)
+	res, e, err := api.Call(filepath.Join(dir, "run", "wakron.sock"), method, p)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "scheduler is not reachable:", err)
 		os.Exit(3)
@@ -117,7 +117,7 @@ func serve(dir string) error {
 	if err != nil {
 		return err
 	}
-	db, err := store.Open(filepath.Join(dir, "state", "wakebell.sqlite"))
+	db, err := store.Open(filepath.Join(dir, "state", "wakron.sqlite"))
 	if err != nil {
 		return err
 	}
@@ -137,7 +137,7 @@ func serve(dir string) error {
 	if err := e.Recover(); err != nil {
 		return err
 	}
-	l, err := api.Listen(filepath.Join(dir, "run", "wakebell.sock"))
+	l, err := api.Listen(filepath.Join(dir, "run", "wakron.sock"))
 	if err != nil {
 		return err
 	}

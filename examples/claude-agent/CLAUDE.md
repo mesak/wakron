@@ -13,7 +13,7 @@ Always edit a draft, check it, then replace the file. Never edit the live file d
 ```bash
 cp /schedule/schedules.yaml /schedule/.draft.yaml   # the first time there is no file; just create the draft
 # edit /schedule/.draft.yaml
-/schedule-bin/wakebell-check /schedule/.draft.yaml && mv /schedule/.draft.yaml /schedule/schedules.yaml
+/schedule-bin/wakron-check /schedule/.draft.yaml && mv /schedule/.draft.yaml /schedule/schedules.yaml
 ```
 
 1. If the check fails, fix the errors it lists. Look at `diff.removed` to make sure you did not delete another schedule by mistake.

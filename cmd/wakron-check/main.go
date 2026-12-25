@@ -1,4 +1,4 @@
-// wakebell-check runs inside the agent container before a file is saved.
+// wakron-check runs inside the agent container before a file is saved.
 // Exit codes: 0 valid, 1 invalid, 2 could not check.
 package main
 
@@ -10,7 +10,7 @@ import (
 	"time"
 	_ "time/tzdata"
 
-	"wakebell/internal/spec"
+	"wakron/internal/spec"
 )
 
 func main() {
@@ -19,7 +19,7 @@ func main() {
 		status = v
 	}
 	if len(os.Args) != 2 {
-		fail("usage: wakebell-check FILE")
+		fail("usage: wakron-check FILE")
 	}
 	data, err := os.ReadFile(os.Args[1])
 	if err != nil {

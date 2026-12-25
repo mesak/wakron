@@ -12,19 +12,19 @@ import (
 	"syscall"
 	"time"
 
-	"wakebell/internal/docker"
-	"wakebell/internal/spec"
-	"wakebell/internal/store"
+	"wakron/internal/docker"
+	"wakron/internal/spec"
+	"wakron/internal/store"
 )
 
 const (
-	helper    = "/schedule-bin/wakebell-exec"
+	helper    = "/schedule-bin/wakron-exec"
 	runMount  = "/schedule-run"
 	killGrace = 5 * time.Second
 	backstop  = 5 * time.Second // on top of killGrace, before reaping from outside
 )
 
-// Docker runs wakebell-exec in the container and follows it through files in the
+// Docker runs wakron-exec in the container and follows it through files in the
 // mounted run directory. No stream is held open, so nothing is lost when the
 // scheduler restarts.
 type Docker struct {
@@ -169,7 +169,7 @@ func (d *Docker) wait(ctx context.Context, root *os.Root, a AgentCfg, runID, exe
 			if now.After(deadline) {
 				k = "timeout"
 			}
-			return d.collect(root, a, runID, dir, Outcome{Kind: k, Exit: -1, Detail: "wakebell-exec ended without a result"})
+			return d.collect(root, a, runID, dir, Outcome{Kind: k, Exit: -1, Detail: "wakron-exec ended without a result"})
 		}
 		if now.After(deadline.Add(killGrace + backstop)) {
 			if reaped++; reaped > 5 {
@@ -180,7 +180,7 @@ func (d *Docker) wait(ctx context.Context, root *os.Root, a AgentCfg, runID, exe
 	}
 }
 
-// reap kills everything that carries this run's ID, including a frozen wakebell-exec.
+// reap kills everything that carries this run's ID, including a frozen wakron-exec.
 func (d *Docker) reap(ctx context.Context, a AgentCfg, runID string) {
 	if id, err := d.C.CreateExec(ctx, a.Container, a.User, nil, []string{helper, "reap", runID}); err == nil {
 		d.C.StartExec(ctx, id)

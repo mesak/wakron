@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"wakebell/internal/spec"
-	"wakebell/internal/store"
+	"wakron/internal/spec"
+	"wakron/internal/store"
 )
 
 type fake struct {

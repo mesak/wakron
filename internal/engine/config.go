@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
-	"wakebell/internal/spec"
+	"wakron/internal/spec"
 )
 
 type AgentCfg struct {

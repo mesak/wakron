@@ -1,4 +1,4 @@
-// wakebell-exec supervises one run inside the agent container.
+// wakron-exec supervises one run inside the agent container.
 //
 // Docker cannot stop an exec'd process from outside, and an attached stream
 // dies with the scheduler. So this helper owns the deadline, kills the whole
@@ -22,7 +22,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"wakebell/internal/spec"
+	"wakron/internal/spec"
 )
 
 func main() {
@@ -31,7 +31,7 @@ func main() {
 		return
 	}
 	if len(os.Args) != 3 || os.Args[1] != "run" {
-		os.Stderr.WriteString("usage: wakebell-exec run DIR | reap RUN_ID\n")
+		os.Stderr.WriteString("usage: wakron-exec run DIR | reap RUN_ID\n")
 		os.Exit(2)
 	}
 	os.Exit(run(os.Args[2]))
@@ -71,7 +71,7 @@ func run(dir string) int {
 		err = json.Unmarshal(b, &rs)
 	}
 	if err != nil || len(rs.Command) == 0 {
-		os.Stderr.WriteString("wakebell-exec: bad spec\n")
+		os.Stderr.WriteString("wakron-exec: bad spec\n")
 		return 125
 	}
 	res := spec.RunResult{StartedAt: time.Now(), Outcome: "exited"}
@@ -233,7 +233,7 @@ func killTree() int {
 	return len(seen)
 }
 
-// reap is the fallback when wakebell-exec itself was killed or frozen.
+// reap is the fallback when wakron-exec itself was killed or frozen.
 func reap(id string) {
 	want := []byte(spec.RunEnv + "=" + id)
 	for range 10 {

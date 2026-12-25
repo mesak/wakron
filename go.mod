@@ -1,4 +1,4 @@
-module wakebell
+module wakron
 
 go 1.27.5
 

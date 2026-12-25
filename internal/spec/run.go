@@ -2,7 +2,7 @@ package spec
 
 import "time"
 
-// RunSpec is what the scheduler hands to wakebell-exec through the run directory.
+// RunSpec is what the scheduler hands to wakron-exec through the run directory.
 type RunSpec struct {
 	RunID     string   `json:"run_id"`
 	Command   []string `json:"command"`
@@ -13,7 +13,7 @@ type RunSpec struct {
 	MaxOutput int64    `json:"max_output_bytes"`
 }
 
-// RunResult is written by wakebell-exec. It comes from inside the container, so
+// RunResult is written by wakron-exec. It comes from inside the container, so
 // the scheduler treats it as untrusted input.
 type RunResult struct {
 	ExitCode    int       `json:"exit_code"`
@@ -32,4 +32,4 @@ type Progress struct {
 	Bytes      int64     `json:"bytes"`
 }
 
-const RunEnv = "WAKEBELL_RUN_ID"
+const RunEnv = "WAKRON_RUN_ID"

@@ -1,8 +1,8 @@
-# WakeBell operations manual
+# Wakron operations manual
 
 English | [繁體中文](manual.zh-TW.md)
 
-For the person who sets up and runs WakeBell. If you have not run it yet, start with the [quick start](../README.md#quick-start). The agent itself needs [`CLAUDE.md`](../examples/claude-agent/CLAUDE.md) instead.
+For the person who sets up and runs Wakron. If you have not run it yet, start with the [quick start](../README.md#quick-start). The agent itself needs [`CLAUDE.md`](../examples/claude-agent/CLAUDE.md) instead.
 
 ## 1. Connect your agent
 
@@ -15,12 +15,12 @@ For the person who sets up and runs WakeBell. If you have not run it yet, start 
 
 | On the host | In the container | Access |
 |---|---|---|
-| `$WAKEBELL_DIR/agents/<id>/schedule` | `/schedule` | read-write |
-| `$WAKEBELL_DIR/agents/<id>/runs` | `/schedule-run` | read-write |
-| `$WAKEBELL_DIR/agents/<id>/status` | `/schedule-status` | read-only |
+| `$WAKRON_DIR/agents/<id>/schedule` | `/schedule` | read-write |
+| `$WAKRON_DIR/agents/<id>/runs` | `/schedule-run` | read-write |
+| `$WAKRON_DIR/agents/<id>/status` | `/schedule-status` | read-only |
 | the `bin/` folder you built, unless your image [already contains it](../README.md#run-with-docker) | `/schedule-bin` | read-only |
 
-**Never mount `docker.sock` or `wakebell.sock` into an agent container.** Either one would let the agent control the host.
+**Never mount `docker.sock` or `wakron.sock` into an agent container.** Either one would let the agent control the host.
 
 ### The wake-up command
 
@@ -36,24 +36,24 @@ Many agent CLIs cannot choose their exit code. The example wrapper [`agent-run`]
 
 ```sh
 cd examples/claude-agent
-docker build -t wakebell-claude .
+docker build -t wakron-claude .
 claude setup-token      # creates a token for the container
-./save-token.sh         # paste it; saved to ~/.config/wakebell/claude.env
-./up.sh                 # starts the scheduler and the container; data is in ~/wakebell-claude
+./save-token.sh         # paste it; saved to ~/.config/wakron/claude.env
+./up.sh                 # starts the scheduler and the container; data is in ~/wakron-claude
 ```
 
-- Build WakeBell with `./build.sh` first. The example assumes your UID is 1000.
+- Build Wakron with `./build.sh` first. The example assumes your UID is 1000.
 - Logging in with `claude setup-token` has not been tested yet. Earlier runs used a short-lived token.
 - The agent in the container can read this token.
 - It uses Haiku and at most 0.50 USD per run. To change that, set `AGENT_MODEL` and `AGENT_MAX_USD` in the token file before you run `up.sh`.
 
 For another agent, put the scheduling part of `CLAUDE.md` in its own rules file. Without it, the agent does not know how to edit its schedule.
 
-Keep keys in the container's environment, never in the YAML. Set a spending limit with your model provider; WakeBell only limits the number of wake-ups.
+Keep keys in the container's environment, never in the YAML. Set a spending limit with your model provider; Wakron only limits the number of wake-ups.
 
 ## 2. Configure `agents.yaml`
 
-The file is `$WAKEBELL_DIR/config/agents.yaml`. After a change, run `wakebell config.reload`. If the file has an error, the command reports it and the old configuration stays active.
+The file is `$WAKRON_DIR/config/agents.yaml`. After a change, run `wakron config.reload`. If the file has an error, the command reports it and the old configuration stays active.
 
 | Field | Required | Meaning |
 |---|---|---|

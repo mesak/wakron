@@ -1,8 +1,8 @@
-# WakeBell 操作手冊
+# Wakron 操作手冊
 
 [English](manual.md) | 繁體中文
 
-給架設與管理 WakeBell 的人看。還沒跑過的話，先照[快速上手](../README.zh-TW.md#快速上手)做一次。Agent 自己要看的是 [`CLAUDE.zh-TW.md`](../examples/claude-agent/CLAUDE.zh-TW.md)。
+給架設與管理 Wakron 的人看。還沒跑過的話，先照[快速上手](../README.zh-TW.md#快速上手)做一次。Agent 自己要看的是 [`CLAUDE.zh-TW.md`](../examples/claude-agent/CLAUDE.zh-TW.md)。
 
 ## 1. 接上自己的 Agent
 
@@ -15,12 +15,12 @@
 
 | 主機上 | 容器內 | 權限 |
 |---|---|---|
-| `$WAKEBELL_DIR/agents/<id>/schedule` | `/schedule` | 可寫 |
-| `$WAKEBELL_DIR/agents/<id>/runs` | `/schedule-run` | 可寫 |
-| `$WAKEBELL_DIR/agents/<id>/status` | `/schedule-status` | 唯讀 |
+| `$WAKRON_DIR/agents/<id>/schedule` | `/schedule` | 可寫 |
+| `$WAKRON_DIR/agents/<id>/runs` | `/schedule-run` | 可寫 |
+| `$WAKRON_DIR/agents/<id>/status` | `/schedule-status` | 唯讀 |
 | 編譯出來的 `bin/`；映像裡[已經有](../README.zh-TW.md#用-docker-執行)就不用掛 | `/schedule-bin` | 唯讀 |
 
-**不要把 `docker.sock` 或 `wakebell.sock` 掛進 Agent 容器**，否則 Agent 等於能控制主機。
+**不要把 `docker.sock` 或 `wakron.sock` 掛進 Agent 容器**，否則 Agent 等於能控制主機。
 
 ### 喚醒指令
 
@@ -36,24 +36,24 @@
 
 ```sh
 cd examples/claude-agent
-docker build -t wakebell-claude .
+docker build -t wakron-claude .
 claude setup-token      # 產生容器專用的 token
-./save-token.sh         # 貼上 token，存到 ~/.config/wakebell/claude.env
-./up.sh                 # 啟動排程器與容器，資料在 ~/wakebell-claude
+./save-token.sh         # 貼上 token，存到 ~/.config/wakron/claude.env
+./up.sh                 # 啟動排程器與容器，資料在 ~/wakron-claude
 ```
 
-- 要先用 `./build.sh` 編譯 WakeBell。範例假設你的 UID 是 1000。
+- 要先用 `./build.sh` 編譯 Wakron。範例假設你的 UID 是 1000。
 - `claude setup-token` 這種登入方式還沒測過，之前測試用的是短期 token。
 - 容器內的 Agent 讀得到這個 token。
 - 預設用 Haiku，單次上限 0.5 美元。要調整，請在執行 `up.sh` 前把 `AGENT_MODEL`、`AGENT_MAX_USD` 寫進 token 檔。
 
 用其他 Agent 時，把 `CLAUDE.zh-TW.md` 裡關於排程的部分放進它的規則檔，它才知道怎麼改排程。
 
-金鑰放在容器環境，不要寫進 YAML。費用上限要在模型供應商那邊設定，WakeBell 只限制喚醒次數。
+金鑰放在容器環境，不要寫進 YAML。費用上限要在模型供應商那邊設定，Wakron 只限制喚醒次數。
 
 ## 2. 設定 `agents.yaml`
 
-檔案在 `$WAKEBELL_DIR/config/agents.yaml`。改完執行 `wakebell config.reload`；內容有錯會回報，並沿用舊設定。
+檔案在 `$WAKRON_DIR/config/agents.yaml`。改完執行 `wakron config.reload`；內容有錯會回報，並沿用舊設定。
 
 | 欄位 | 必填 | 意思 |
 |---|---|---|

@@ -13,7 +13,7 @@
 ```bash
 cp /schedule/schedules.yaml /schedule/.draft.yaml   # 第一次沒有這個檔，直接建立草稿
 # 編輯 /schedule/.draft.yaml
-/schedule-bin/wakebell-check /schedule/.draft.yaml && mv /schedule/.draft.yaml /schedule/schedules.yaml
+/schedule-bin/wakron-check /schedule/.draft.yaml && mv /schedule/.draft.yaml /schedule/schedules.yaml
 ```
 
 1. 檢查沒過就依錯誤修正。看 `diff.removed`，確認沒有誤刪別的排程。

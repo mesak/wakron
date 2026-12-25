@@ -1,8 +1,8 @@
-# WakeBell
+# Wakron
 
 [English](README.md) | 繁體中文
 
-在容器外獨立運作的 Agent 排程服務。Agent 直接改自己的 `schedules.yaml`，排程器驗證、計時，再用 Docker 喚醒它。
+在容器外獨立運作的 Agent 排程服務。名稱來自 wake（叫醒）+ cron（排程），念作「WAKE-ron」。Agent 直接改自己的 `schedules.yaml`，排程器驗證、計時，再用 Docker 喚醒它。
 
 **狀態：概念驗證**，尚未用於正式環境。
 
@@ -18,15 +18,15 @@
 **① 編譯並建立設定**
 
 ```bash
-git clone https://github.com/mesak/wakebell.git && cd wakebell && ./build.sh
+git clone https://github.com/mesak/wakron.git && cd wakron && ./build.sh
 export PATH="$PWD/bin:$PATH" BIN="$PWD/bin"
-export WAKEBELL_DIR=~/wakebell-demo
-mkdir -p "$WAKEBELL_DIR/config"
-cat > "$WAKEBELL_DIR/config/agents.yaml" <<YAML
+export WAKRON_DIR=~/wakron-demo
+mkdir -p "$WAKRON_DIR/config"
+cat > "$WAKRON_DIR/config/agents.yaml" <<YAML
 version: 2
 agents:
   - id: demo
-    container: wakebell-demo-agent
+    container: wakron-demo-agent
     user: "$(id -u)"
     command: ["sh", "-c", "echo 我收到任務：; cat"]
     limits:
@@ -39,15 +39,15 @@ YAML
 要先啟動排程器，再建立容器：資料夾由它建立，順序反了 Docker 會建成 root 擁有。
 
 ```bash
-nohup wakebell serve > "$WAKEBELL_DIR/wakebell.log" 2>&1 &
-sleep 2; cat "$WAKEBELL_DIR/wakebell.log"
+nohup wakron serve > "$WAKRON_DIR/wakron.log" 2>&1 &
+sleep 2; cat "$WAKRON_DIR/wakron.log"
 ```
 
 **③ 建立 Agent 容器**
 
 ```bash
-A="$WAKEBELL_DIR/agents/demo"
-docker run -d --init --name wakebell-demo-agent --user "$(id -u)" \
+A="$WAKRON_DIR/agents/demo"
+docker run -d --init --name wakron-demo-agent --user "$(id -u)" \
   -v "$A/schedule:/schedule" \
   -v "$A/runs:/schedule-run" \
   -v "$A/status:/schedule-status:ro" \
@@ -58,9 +58,9 @@ docker run -d --init --name wakebell-demo-agent --user "$(id -u)" \
 **④ 以 Agent 的身分寫一份排程**
 
 ```bash
-docker exec -i wakebell-demo-agent sh -c '
+docker exec -i wakron-demo-agent sh -c '
 cat > /schedule/.draft.yaml
-/schedule-bin/wakebell-check /schedule/.draft.yaml && mv /schedule/.draft.yaml /schedule/schedules.yaml' <<YAML
+/schedule-bin/wakron-check /schedule/.draft.yaml && mv /schedule/.draft.yaml /schedule/schedules.yaml' <<YAML
 version: 2
 schedules:
   - id: hello
@@ -78,9 +78,9 @@ YAML
 
 ```bash
 sleep 12
-wakebell event.emit agent_id=demo event=new-order event_id=order-1 payload='{"id":1}'
+wakron event.emit agent_id=demo event=new-order event_id=order-1 payload='{"id":1}'
 sleep 3
-wakebell runs.list agent_id=demo limit=3
+wakron runs.list agent_id=demo limit=3
 ```
 
 看到 `"status": "success"`，且 `output` 有任務內容，就成功了。
@@ -88,9 +88,9 @@ wakebell runs.list agent_id=demo limit=3
 **⑥ 清掉示範**
 
 ```bash
-docker rm -f wakebell-demo-agent
+docker rm -f wakron-demo-agent
 kill %1; sleep 1
-rm -rf "$WAKEBELL_DIR"
+rm -rf "$WAKRON_DIR"
 ```
 
 ## 接上真實的 Agent
@@ -119,7 +119,7 @@ rm -rf "$WAKEBELL_DIR"
 
 ## 指令
 
-格式是 `wakebell 方法 名稱=值`，需先設好 `WAKEBELL_DIR`。
+格式是 `wakron 方法 名稱=值`，需先設好 `WAKRON_DIR`。
 
 | 想做的事 | 指令 |
 |---|---|
@@ -139,14 +139,14 @@ rm -rf "$WAKEBELL_DIR"
 
 ## 裝成常駐服務
 
-`deploy/push-host.sh 主機` 會用 SSH 把程式裝到遠端的 `~/dockerFiles/wakebell`，並設成開機自動啟動的 systemd 使用者服務。主機要先執行過 `loginctl enable-linger`，並放好 `~/dockerFiles/wakebell/data/config/agents.yaml`。
+`deploy/push-host.sh 主機` 會用 SSH 把程式裝到遠端的 `~/dockerFiles/wakron`，並設成開機自動啟動的 systemd 使用者服務。主機要先執行過 `loginctl enable-linger`，並放好 `~/dockerFiles/wakron/data/config/agents.yaml`。
 
 ## 用 Docker 執行
 
-排程器也可以放在容器裡執行，不必安裝 Go。映像會在第一版 `v0.1.0` 發布到 `ghcr.io/mesak/wakebell`；在那之前，請在 repo 根目錄自行建立：
+排程器也可以放在容器裡執行，不必安裝 Go。映像會在第一版 `v0.1.0` 發布到 `ghcr.io/mesak/wakron`；在那之前，請在 repo 根目錄自行建立：
 
 ```bash
-docker build -t ghcr.io/mesak/wakebell .
+docker build -t ghcr.io/mesak/wakron .
 ```
 
 [`examples/compose/`](examples/compose/) 會啟動排程器和一個示範 Agent：
@@ -156,20 +156,20 @@ cd examples/compose
 mkdir -p data
 printf 'UID_GID=%s:%s\nDOCKER_GID=%s\n' "$(id -u)" "$(id -g)" "$(stat -c %g /var/run/docker.sock)" > .env
 docker compose up -d
-docker compose exec wakebell wakebell agents.list
+docker compose exec wakron wakron agents.list
 ```
 
-接著照[快速上手](#快速上手)的步驟 ④ 寫一份排程，容器名稱改用 `wakebell-compose-demo`。其他指令的執行方式和上面的 `agents.list` 一樣。要清掉示範，執行 `docker compose down` 再刪除 `data`。
+接著照[快速上手](#快速上手)的步驟 ④ 寫一份排程，容器名稱改用 `wakron-compose-demo`。其他指令的執行方式和上面的 `agents.list` 一樣。要清掉示範，執行 `docker compose down` 再刪除 `data`。
 
 `data` 要自己先建好，否則 Docker 會建成 root 擁有。自己的 Agent 映像只要加一行，就有驗證器和執行監督程式，不必再掛載 `/schedule-bin`：
 
 ```dockerfile
-COPY --from=ghcr.io/mesak/wakebell /schedule-bin /schedule-bin
+COPY --from=ghcr.io/mesak/wakron /schedule-bin /schedule-bin
 ```
 
 ## 安全須知
 
-- 不要把 `docker.sock` 或 `wakebell.sock` 掛進 Agent 容器，否則 Agent 等於能控制主機。只有排程器自己的容器需要 `docker.sock`。
+- 不要把 `docker.sock` 或 `wakron.sock` 掛進 Agent 容器，否則 Agent 等於能控制主機。只有排程器自己的容器需要 `docker.sock`。
 - `max_runs_per_day` 只限制喚醒次數，不是費用上限；費用要在模型供應商那邊設定。
 - Agent 能寫滿 `schedule/` 與 `runs/` 所在的硬碟，正式使用請放在有配額的檔案系統。
 
@@ -185,18 +185,18 @@ go test -tags e2e -count=1 -parallel 10 ./test/e2e           # 真實容器場�
 SOAK=15m go test -tags e2e -count=1 -timeout 40m -run TestSoak ./test/e2e
 ```
 
-容器測試只建立並刪除名稱以 `wbtest` 開頭的容器。
+容器測試只建立並刪除名稱以 `wrtest` 開頭的容器。
 
 ## 結構
 
 | 位置 | 內容 |
 |---|---|
-| `internal/spec` | YAML 規則；排程器與 `wakebell-check` 共用 |
+| `internal/spec` | YAML 規則；排程器與 `wakron-check` 共用 |
 | `internal/engine` | 觸發、排隊、熔斷、事件、容器執行 |
 | `internal/store` | SQLite |
 | `internal/docker` | Docker Engine API（只用 exec 相關功能） |
 | `internal/api` | Unix socket |
-| `cmd/wakebell-exec` | 容器內的執行監督 |
+| `cmd/wakron-exec` | 容器內的執行監督 |
 
 ## 授權
 

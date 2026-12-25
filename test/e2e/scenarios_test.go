@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"wakebell/internal/engine"
+	"wakron/internal/engine"
 )
 
 func sha(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
@@ -56,7 +56,7 @@ func TestAgentEditsOwnSchedule(t *testing.T) {
 	put("cat > /schedule/schedules.yaml", y("first"))
 	e.until(5*time.Second, "overwrite applied", func() bool { return e.status("alice").Active == sha(y("first")) })
 	t.Logf("applied after %s", time.Since(begin).Round(time.Millisecond))
-	put("cat > /schedule/.draft.yaml && /schedule-bin/wakebell-check /schedule/.draft.yaml >/tmp/check && mv /schedule/.draft.yaml /schedule/schedules.yaml", y("second"))
+	put("cat > /schedule/.draft.yaml && /schedule-bin/wakron-check /schedule/.draft.yaml >/tmp/check && mv /schedule/.draft.yaml /schedule/schedules.yaml", y("second"))
 	e.until(5*time.Second, "replace applied", func() bool { return e.status("alice").Active == sha(y("second")) })
 	if out := e.sh("alice", "cat /tmp/check"); !strings.Contains(out, `"removed": [`) || !strings.Contains(out, `"first"`) {
 		t.Errorf("the checker must show the removed schedule: %s", out)
@@ -91,7 +91,7 @@ cat >> /schedule/.d.yaml <<Y
     schedule: {at: "$at"}
     prompt: echo followed up on order 42
 Y
-/schedule-bin/wakebell-check /schedule/.d.yaml > /dev/null && mv /schedule/.d.yaml /schedule/schedules.yaml && echo booked`
+/schedule-bin/wakron-check /schedule/.d.yaml > /dev/null && mv /schedule/.d.yaml /schedule/schedules.yaml && echo booked`
 	e.write("alice", job("start", in(now), script))
 	e.until(15*time.Second, "follow-up ran", func() bool { return len(e.runs("alice", "follow-up", "success")) == 1 })
 	r := e.runs("alice", "follow-up", "success")[0]
@@ -325,19 +325,19 @@ func TestHostileFiles(t *testing.T) {
 
 func TestIsolation(t *testing.T) {
 	e := setup(t, nil, "alice", "bob")
-	for _, c := range []string{"echo x > /schedule-status/status.json", "echo x > /schedule-bin/wakebell-exec", "ls /var/run/docker.sock"} {
+	for _, c := range []string{"echo x > /schedule-status/status.json", "echo x > /schedule-bin/wakron-exec", "ls /var/run/docker.sock"} {
 		if out := e.sh("alice", c+" && echo WORKED"); strings.Contains(out, "WORKED") {
 			t.Errorf("%s succeeded", c)
 		}
 	}
-	if out := e.sh("alice", "find / -name wakebell.sock -o -name wakebell.sqlite -o -name agents.yaml 2>/dev/null; cat /schedule-status/*.json"); strings.Contains(out, "wakebell.s") || strings.Contains(out, "bob") {
+	if out := e.sh("alice", "find / -name wakron.sock -o -name wakron.sqlite -o -name agents.yaml 2>/dev/null; cat /schedule-status/*.json"); strings.Contains(out, "wakron.s") || strings.Contains(out, "bob") {
 		t.Errorf("alice can see too much: %s", out)
 	}
 	if fi, _ := os.Stat(e.sock()); fi.Mode().Perm() != 0o660 {
 		t.Errorf("socket mode %o", fi.Mode().Perm())
 	}
-	cmd := exec.Command(filepath.Join(e.bin, "wakebell"), "serve")
-	cmd.Env = append(os.Environ(), "WAKEBELL_DIR="+e.dir)
+	cmd := exec.Command(filepath.Join(e.bin, "wakron"), "serve")
+	cmd.Env = append(os.Environ(), "WAKRON_DIR="+e.dir)
 	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "another scheduler") {
 		t.Errorf("a second scheduler started: %s", out)
 	}
@@ -570,7 +570,7 @@ func TestCheckerAgreesWithScheduler(t *testing.T) {
 			Valid  bool
 			Errors []struct{ Code string }
 		}
-		json.Unmarshal([]byte(e.sh("alice", "/schedule-bin/wakebell-check /schedule/schedules.yaml")), &c)
+		json.Unmarshal([]byte(e.sh("alice", "/schedule-bin/wakron-check /schedule/schedules.yaml")), &c)
 		e.until(5*time.Second, "judged "+f, func() bool { return e.status("alice").File == sha(string(b)) })
 		s := e.status("alice")
 		a, z := "OK", "OK"

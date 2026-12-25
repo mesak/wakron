@@ -1,10 +1,10 @@
 [Unit]
-Description=WakeBell agent scheduler
+Description=Wakron agent scheduler
 StartLimitIntervalSec=0
 
 [Service]
-Environment=WAKEBELL_DIR=%h/dockerFiles/wakebell/data
-ExecStart=%h/dockerFiles/wakebell/bin/wakebell serve
+Environment=WAKRON_DIR=%h/dockerFiles/wakron/data
+ExecStart=%h/dockerFiles/wakron/bin/wakron serve
 Restart=always
 RestartSec=5
 # Running jobs live in the containers and continue without the scheduler.

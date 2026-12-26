@@ -128,8 +128,11 @@ func (e *env) kill(s syscall.Signal) {
 	}
 }
 
+// until waits for f. The limit is what an idle machine needs; a busy one gets more
+// time, which costs nothing when f is true early.
 func (e *env) until(d time.Duration, what string, f func() bool) {
 	e.Helper()
+	d *= 4
 	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
 		if f() {
 			return

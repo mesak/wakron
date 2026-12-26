@@ -86,14 +86,17 @@ Start with `schedules.list`. `errors` shows problems in the schedule file, and `
 | `paused`, reason blocked | The agent reported that a person is needed | Deal with it, then run `schedule.resume` |
 | Agent has `paused: true` | Paused by hand, too many failures that day, or a process that could not be killed | Check `reason`. For a stuck process, restart the container. Then run `agent.resume` |
 | `policy_blocked` | The schedule is over the current limits | Change the schedule or raise `limits` |
-| `container_unavailable` | The container is not running | Run `docker start`; wake-ups then continue on their own |
+| `container_unavailable` | The container is not running | Run `docker start`; wake-ups then continue on their own. Events that arrived meanwhile are kept and delivered within 5 minutes. None of this uses up the daily limit |
+| `STORE_FAILED` | The database cannot be written, often because the disk is full | Free some space. A schedule file is applied again on its own; repeat a command that was refused |
 | `skipped: overlap` | The previous run has not finished | Use a longer interval |
+| `skipped`: `paused`, `disabled`, `tripped`, `policy_blocked`, `removed` or `event_changed` | The schedule was stopped or changed while the run was waiting or its guard was running | Nothing. Events are kept until the schedule listens to them again |
 | `skipped: guard_false` | The guard found nothing to do | Nothing; this is normal |
 | File not found or permission denied | The mounted folders are owned by root, or the UIDs differ | Check the owner of `agents/<id>/` and the `user` setting |
 
 ## 5. Maintenance
 
 - **Stop or update**: send the scheduler `SIGTERM`. Running tasks continue, and the scheduler picks them up when it starts again.
-- **Back up**: stop the scheduler, then copy the whole data folder, or at least `config/`, `agents/*/schedule/` and `state/`.
+- **Back up**: stop the scheduler, then copy the whole data folder, or at least `config/`, `agents/*/schedule/`, `agents/*/runs/` and `state/`. Without `runs/`, tasks that were still running are recorded as failed.
+- **Output is stored**: whatever the agent prints ends up in `state/` and in the agent's own `runs.json`, and so in your backups. Make sure it never prints keys.
 - **Retention**: run records and output are kept for 30 days.
 - **Start at boot**: see [Run as a service](../README.md#run-as-a-service).

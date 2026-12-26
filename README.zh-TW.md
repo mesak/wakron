@@ -13,7 +13,7 @@
 
 ## 快速上手
 
-需要 Linux、Docker、Go，且目前使用者能執行 `docker`。這裡用一個只會回話的假 Agent，不花模型額度。
+需要 Linux、Docker Engine 25 以上、Go，且目前使用者能執行 `docker`。這裡用一個只會回話的假 Agent，不花模型額度。
 
 **① 編譯並建立設定**
 
@@ -104,11 +104,11 @@ rm -rf "$WAKRON_DIR"
 | 欄位 | 預設 | 意思 |
 |---|---|---|
 | `max_schedules` | 30 | 最多幾筆排程 |
-| `min_interval` | 5m | 最短間隔 |
+| `min_interval` | 5m | 最短間隔，至少 1s |
 | `max_runs_per_day` | 48 | 整個 Agent 每天最多喚醒次數 |
 | `min_event_gap` | 10s | 事件喚醒的最短間隔 |
 | `default_timeout` | 10m | 排程沒寫 `timeout` 時使用 |
-| `lanes` | `default` 1 個、最長 30m；`long` 1 個、最長 12h | 執行通道：同時數與最長時間 |
+| `lanes` | `default` 1 個、最長 30m；`long` 1 個、最長 12h | 執行通道：同時數與最長時間。這兩個通道沒寫的欄位沿用預設；自訂通道要同時寫 `slots` 和 `max_timeout` |
 | `queue_timeout` | 10m | 排隊超過就跳過 |
 | `stall_after` | 15m | 多久沒輸出就標示可能卡住，不會終止 |
 | `max_output_bytes` | 10485760 | 每次保存的輸出上限 |
@@ -175,17 +175,18 @@ COPY --from=ghcr.io/mesak/wakron /schedule-bin /schedule-bin
 
 ## 已知限制
 
-單機執行；沒有自動重試。通知、網頁介面與任務內容不屬於本專案，由 Agent 或外部程式負責。8 小時以上的連續執行、Docker 重啟與主機重開機尚未驗證。
+單機執行；沒有自動重試。通知、網頁介面與任務內容不屬於本專案，由 Agent 或外部程式負責。超過 9 小時的單次執行、Docker 重啟與主機重開機尚未驗證。
 
 ## 測試
 
 ```bash
 test/run-unit.sh                                             # 規則與 30 天模擬，約 1 分鐘
 go test -tags e2e -count=1 -parallel 10 ./test/e2e           # 真實容器場景，約 1 分鐘
+test/run-image.sh                                            # 映像與 compose 範例
 SOAK=15m go test -tags e2e -count=1 -timeout 40m -run TestSoak ./test/e2e
 ```
 
-容器測試只建立並刪除名稱以 `wrtest` 開頭的容器。
+容器測試只建立並刪除名稱以 `wrtest` 開頭的容器；映像測試使用 `wakron-compose-demo`。
 
 ## 結構
 

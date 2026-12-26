@@ -1,6 +1,7 @@
 name: image
 
-# A version tag tests, builds and publishes. A manual run does the same without publishing.
+# Pushing a version tag tests, builds and publishes. A manual run never publishes,
+# whatever it is started from.
 on:
   push:
     tags: ["v*.*.*"]
@@ -20,6 +21,7 @@ jobs:
           go-version-file: go.mod
       - run: test/run-unit.sh
       - run: ./build.sh && go test -tags e2e -count=1 -parallel 4 -skip TestSoak ./test/e2e
+      - run: test/run-image.sh
 
   image:
     needs: test
@@ -32,7 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -46,6 +48,6 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          push: ${{ github.event_name == 'push' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

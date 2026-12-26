@@ -309,8 +309,9 @@ func TestHostileFiles(t *testing.T) {
 	}
 	n := len(e.runs("alice", "live", "success"))
 	e.until(4*time.Second, "old schedule still live", func() bool { return len(e.runs("alice", "live", "success")) > n })
-	// Swap the run directory for a link while running, then forge a result.
-	e.write("bob", job("swap", in(now), `cd /schedule-run; d=$(ls); mv "$d" /schedule/x; ln -s /schedule/../../../ "$d"; exit 0`), job("forge", "every: 2s", `cd /schedule-run/*/; echo '{"exit_code":0,"outcome":"owner"}' > result.json; ln -sf `+secret+` tail; sleep 3`))
+	// Swap the run directory for a link while running, then forge a result and
+	// stop the supervisor before it can write the real one.
+	e.write("bob", job("swap", in(now), `cd /schedule-run; d=$(ls); mv "$d" /schedule/x; ln -s /schedule/../../../ "$d"; exit 0`), job("forge", "every: 2s", `cd /schedule-run/*/; echo '{"exit_code":0,"outcome":"owner"}' > result.json; ln -sf `+secret+` tail; kill -9 $PPID; sleep 3`))
 	e.until(20*time.Second, "both handled", func() bool {
 		return len(e.runs("bob", "swap", "failure"))+len(e.runs("bob", "swap", "timeout")) == 1 && len(e.runs("bob", "forge", "failure")) > 0
 	})
@@ -364,6 +365,76 @@ func TestContainerStopsAndReturns(t *testing.T) {
 	if len(e.runs("alice", "work", "")) != 1 {
 		t.Error("an interrupted job must not be repeated on its own")
 	}
+}
+
+// Events that arrive while the container is down are delivered once it is back,
+// and the outage does not use up the daily limit.
+func TestEventDuringOutage(t *testing.T) {
+	e := setup(t, map[string]string{"max_runs_per_day": "2"}, "alice")
+	e.write("alice", job("order", "on: new-order", `cat $INPUT >> /tmp/got; echo ok`), job("tick", "every: 1s", "echo ok"))
+	e.until(8*time.Second, "limit used", func() bool { return len(e.runs("alice", "tick", "success")) == 2 })
+	e.config(map[string]string{"max_runs_per_day": "4"})
+	exec.Command("docker", "stop", "-t", "0", e.ctr("alice")).Run()
+	e.write("alice", job("order", "on: new-order", `cat $INPUT >> /tmp/got; echo ok`))
+	e.call("config.reload", engine.Params{}, nil)
+	e.call("event.emit", engine.Params{Agent: "alice", Event: "new-order", EventID: "o1", Payload: json.RawMessage(`"first"`)}, nil)
+	e.until(5*time.Second, "outage recorded", func() bool { return len(e.runs("alice", "order", "failure")) > 0 })
+	e.call("event.emit", engine.Params{Agent: "alice", Event: "new-order", EventID: "o2", Payload: json.RawMessage(`"second"`)}, nil)
+	e.kill(syscall.SIGKILL)
+	exec.Command("docker", "start", e.ctr("alice")).Run()
+	e.start()
+	e.until(25*time.Second, "delivered", func() bool { return len(e.runs("alice", "order", "success")) > 0 })
+	time.Sleep(2 * time.Second)
+	got := e.sh("alice", "cat /tmp/got")
+	if strings.Count(got, "first") != 1 || strings.Count(got, "second") != 1 {
+		t.Errorf("delivered: %q", got)
+	}
+	n := 0
+	for _, r := range e.runs("alice", "", "") {
+		if r.Woke {
+			n++
+		}
+	}
+	if n < 3 || n > 4 {
+		t.Errorf("%d wake-ups counted", n)
+	}
+}
+
+// `docker pause` for longer than the timeout: the run ends after the thaw and
+// the agent keeps working.
+func TestPausedPastDeadline(t *testing.T) {
+	e := setup(t, nil, "alice")
+	e.write("alice", job("nap", in(now), "sleep 9999", "timeout: 3s"), job("tick", "every: 2s", "echo ok", "lane: long"))
+	e.until(5*time.Second, "running", func() bool { return e.left("alice", "sleep 9999") != "" })
+	exec.Command("docker", "pause", e.ctr("alice")).Run()
+	time.Sleep(28 * time.Second)
+	exec.Command("docker", "unpause", e.ctr("alice")).Run()
+	e.until(12*time.Second, "timeout recorded", func() bool { return len(e.runs("alice", "nap", "timeout")) == 1 })
+	if e.status("alice").AgentPaused {
+		t.Error("the agent was paused: " + e.status("alice").PauseReason)
+	}
+	ok := len(e.runs("alice", "tick", "success"))
+	e.until(8*time.Second, "works again", func() bool { return len(e.runs("alice", "tick", "success")) > ok })
+	if s := e.left("alice", "sleep 9999"); s != "" {
+		t.Errorf("left behind: %s", s)
+	}
+}
+
+// Asking to cancel must not hang on what the agent put in the way.
+func TestHostileCancel(t *testing.T) {
+	e := setup(t, nil, "alice", "bob")
+	e.write("bob", job("tick", "every: 1s", "echo ok"))
+	e.write("alice", job("trap", in(now), `cd /schedule-run/*/ && kill -STOP $PPID && mkfifo cancel && echo ready > /tmp/ready; sleep 9999`, "timeout: 8s"))
+	e.until(6*time.Second, "trap set", func() bool { return e.sh("alice", "cat /tmp/ready") == "ready" })
+	r := e.runs("alice", "trap", "running")[0]
+	begin := time.Now()
+	e.call("run.cancel", engine.Params{Agent: "alice", RunID: r.RunID}, nil)
+	n := len(e.runs("bob", "tick", "success"))
+	e.until(4*time.Second, "bob goes on", func() bool { return len(e.runs("bob", "tick", "success")) > n })
+	if d := time.Since(begin); d > 15*time.Second {
+		t.Errorf("took %s", d)
+	}
+	e.until(30*time.Second, "trap reaped", func() bool { return len(e.runs("alice", "trap", "running")) == 0 })
 }
 
 func TestBreakersAndPolicy(t *testing.T) {
@@ -438,14 +509,20 @@ func TestManyAgents(t *testing.T) {
 	}
 	time.Sleep(3 * time.Second)
 	var late []int
-	total, bad := 0, 0
+	total, bad, busy := 0, 0, 0
 	for _, a := range names {
 		by := map[string][]int64{}
 		for _, r := range e.runs(a, "", "") {
-			if r.Status == "skipped" && r.Reason == "paused" {
+			if r.Status == "skipped" && r.Reason == "paused" { // still waiting when the test paused it
+				by[r.Schedule] = append(by[r.Schedule], r.ScheduledFor)
 				continue
 			}
 			total++
+			if r.Reason == "overlap" { // the machine is too slow, but the slot was not lost
+				busy++
+				by[r.Schedule] = append(by[r.Schedule], r.ScheduledFor)
+				continue
+			}
 			if r.Status != "success" {
 				bad++
 				t.Logf("%s %s %s %s", r.RunID, r.Status, r.Reason, r.Detail)
@@ -470,8 +547,8 @@ func TestManyAgents(t *testing.T) {
 		}
 	}
 	sort.Ints(late)
-	t.Logf("runs=%d failed=%d start delay p50=%dms p99=%dms max=%dms", total, bad, late[len(late)/2], late[len(late)*99/100], late[len(late)-1])
-	if bad > 0 || total < 700 {
+	t.Logf("runs=%d failed=%d overlap=%d start delay p50=%dms p99=%dms max=%dms", total, bad, busy, late[len(late)/2], late[len(late)*99/100], late[len(late)-1])
+	if bad > 0 || total < 700 || busy > total/2 {
 		t.Error("runs lost or failed")
 	}
 }

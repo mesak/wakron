@@ -6,6 +6,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -26,7 +29,79 @@ CREATE TABLE IF NOT EXISTS events(agent TEXT, schedule TEXT, event_id TEXT, name
 CREATE INDEX IF NOT EXISTS events_pending ON events(agent, schedule) WHERE run_id='';
 `
 
-type DB struct{ *sql.DB }
+type DB struct {
+	*sql.DB
+	Unsafe bool // skip waiting for the disk; for simulations
+
+	path   string
+	mu     sync.Mutex
+	next   *flush     // callers that wait for the next flush together
+	one    sync.Mutex // one flush at a time
+	dirOK  bool
+	flushN int
+}
+
+type flush struct {
+	n    int // callers
+	done chan struct{}
+	err  error
+}
+
+// Sync returns once everything committed so far would survive a power cut. SQLite
+// itself does not wait for that here. It is needed where the outside world relies
+// on the answer: a command is about to start, an event was accepted, a pause was
+// confirmed. Losing any other write only means working it out again.
+//
+// Callers that arrive together share one flush, so many runs can start at once.
+func (d *DB) Sync() error {
+	if d.Unsafe {
+		return nil
+	}
+	d.mu.Lock()
+	f, first := d.next, d.next == nil
+	if first {
+		f = &flush{done: make(chan struct{})}
+		d.next = f
+	}
+	f.n++
+	d.mu.Unlock()
+	if first {
+		d.one.Lock()
+		d.mu.Lock()
+		d.next = nil // later callers may have written after this flush began
+		d.mu.Unlock()
+		f.err = d.flush()
+		d.one.Unlock()
+		close(f.done)
+	}
+	<-f.done
+	return f.err
+}
+
+// flush needs only the write-ahead log: SQLite flushes the database file itself
+// before it reuses the log.
+func (d *DB) flush() error {
+	d.flushN++
+	if err := fsync(d.path + "-wal"); err != nil {
+		return err
+	}
+	if !d.dirOK { // the log is a new file; its name must be on the disk as well
+		if err := fsync(filepath.Dir(d.path)); err != nil {
+			return err
+		}
+		d.dirOK = true
+	}
+	return nil
+}
+
+func fsync(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
 
 func Open(path string) (*DB, error) {
 	d, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)")
@@ -37,7 +112,7 @@ func Open(path string) (*DB, error) {
 	if _, err = d.Exec(schema); err == nil {
 		err = migrate(d)
 	}
-	return &DB{d}, err
+	return &DB{DB: d, path: path}, err
 }
 
 // migrate adds woke_at to databases created before it existed.
@@ -90,6 +165,11 @@ type Run struct {
 	Output       string `json:"output,omitempty"`
 	Detail       string `json:"detail,omitempty"`
 	Stalled      bool   `json:"stalled,omitempty"`
+
+	// Only in memory.
+	Stored    bool  `json:"-"` // the outcome is in the database, so its files may go
+	Tries     int   `json:"-"`
+	NotBefore int64 `json:"-"`
 }
 
 const cols = `run_id,agent,schedule,scheduled_for,trigger,lane,status,reason,phase,exec_id,dir,created,started,ended,deadline,exit_code,woke,counts_failure,input,snapshot,output,detail,woke_at`
@@ -123,45 +203,103 @@ func save(d execer, r *Run) error {
 	return err
 }
 
-// InsertWithEvents stores a run and hands it these events, or does neither.
-func (d *DB) InsertWithEvents(r *Run, evs []Event) error {
+func (d *DB) durably(f func(*sql.Tx) error) error {
+	if err := d.atomic(f); err != nil {
+		return err
+	}
+	return d.Sync()
+}
+
+func (d *DB) atomic(f func(*sql.Tx) error) error {
 	tx, err := d.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if ok, err := insert(tx, r); err != nil {
+	if err := f(tx); err != nil {
 		return err
-	} else if !ok {
-		return fmt.Errorf("run %s already exists", r.RunID)
-	}
-	for _, v := range evs {
-		x, err := tx.Exec(`UPDATE events SET run_id=? WHERE agent=? AND schedule=? AND event_id=? AND run_id=''`, r.RunID, r.Agent, r.Schedule, v.ID)
-		if err != nil {
-			return err
-		}
-		if n, err := x.RowsAffected(); err != nil || n != 1 {
-			return fmt.Errorf("event %s is no longer pending", v.ID)
-		}
 	}
 	return tx.Commit()
 }
 
-// SaveAndRelease stores a run that never reached the agent and makes its
-// events pending again, or does neither.
-func (d *DB) SaveAndRelease(r *Run) error {
-	tx, err := d.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := save(tx, r); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE events SET run_id='' WHERE run_id=?`, r.RunID); err != nil {
-		return err
-	}
-	return tx.Commit()
+// InsertWithEvents stores a run and hands it these events, or does neither.
+func (d *DB) InsertWithEvents(r *Run, evs []Event) error {
+	return d.atomic(func(tx *sql.Tx) error {
+		if ok, err := insert(tx, r); err != nil {
+			return err
+		} else if !ok {
+			return fmt.Errorf("run %s already exists", r.RunID)
+		}
+		for _, v := range evs {
+			x, err := tx.Exec(`UPDATE events SET run_id=? WHERE agent=? AND schedule=? AND event_id=? AND run_id=''`, r.RunID, r.Agent, r.Schedule, v.ID)
+			if err != nil {
+				return err
+			}
+			if n, err := x.RowsAffected(); err != nil || n != 1 {
+				return fmt.Errorf("event %s is no longer pending", v.ID)
+			}
+		}
+		return nil
+	})
+}
+
+// Finish stores the outcome of a run together with what it means for the
+// schedule. With release, its events become pending again: the agent never saw them.
+func (d *DB) Finish(r *Run, release bool, st *SchedState) error {
+	return d.atomic(func(tx *sql.Tx) error {
+		if err := save(tx, r); err != nil {
+			return err
+		}
+		if release {
+			if _, err := tx.Exec(`UPDATE events SET run_id='' WHERE run_id=?`, r.RunID); err != nil {
+				return err
+			}
+		}
+		if st != nil {
+			return saveSched(tx, r.Agent, r.Schedule, st)
+		}
+		return nil
+	})
+}
+
+// AddEvent queues one event for all these schedules, or for none. It returns how
+// many of them had not seen it yet; full reports that one holds max events already.
+func (d *DB) AddEvent(agent string, scheds []string, ev Event, at time.Time, max int) (added int, full bool, err error) {
+	err = d.durably(func(tx *sql.Tx) error {
+		for _, s := range scheds {
+			var n int
+			if err := tx.QueryRow(`SELECT count(*) FROM events WHERE agent=? AND schedule=? AND name=? AND run_id=''`, agent, s, ev.Name).Scan(&n); err != nil {
+				return err
+			}
+			x, err := tx.Exec(`INSERT OR IGNORE INTO events(agent,schedule,event_id,name,payload,received) VALUES(?,?,?,?,?,?)`, agent, s, ev.ID, ev.Name, ev.Payload, at.UnixMilli())
+			if err != nil {
+				return err
+			}
+			k, _ := x.RowsAffected()
+			if k > 0 && n >= max {
+				full = true
+				return fmt.Errorf("schedule %s has too many pending events", s)
+			}
+			added += int(k)
+		}
+		return nil
+	})
+	return added, full, err
+}
+
+func setPause(d execer, agent string, paused bool, reason string, failSince int64) error {
+	_, err := d.Exec(`UPDATE agents SET paused=?, reason=?, failures_since=? WHERE agent=?`, paused, reason, failSince, agent)
+	return err
+}
+
+// SetPause stores the agent's pause, together with these schedule states if any.
+func (d *DB) SetPause(agent string, paused bool, reason string, failSince int64, sts map[string]*SchedState) error {
+	return d.durably(func(tx *sql.Tx) error {
+		if err := setPause(tx, agent, paused, reason, failSince); err != nil {
+			return err
+		}
+		return saveScheds(tx, agent, sts)
+	})
 }
 
 func (d *DB) Runs(where string, args ...any) ([]*Run, error) {
@@ -194,27 +332,35 @@ type Version struct {
 	YAML string `json:"yaml,omitempty"`
 }
 
-func (d *DB) AddVersion(agent, sha string, data []byte, at time.Time) error {
-	_, err := d.Exec(`INSERT INTO versions(agent,sha,yaml,at) VALUES(?,?,?,?)`, agent, sha, data, at.UnixMilli())
-	if err == nil {
-		_, err = d.Exec(`DELETE FROM versions WHERE agent=? AND id NOT IN (SELECT id FROM versions WHERE agent=? ORDER BY id DESC LIMIT 50)`, agent, agent)
-	}
-	return err
+// Apply makes a version the active one, together with the schedule states that
+// belong to it, or changes nothing.
+func (d *DB) Apply(agent, sha string, data []byte, at time.Time, sts map[string]*SchedState) error {
+	return d.durably(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO versions(agent,sha,yaml,at) VALUES(?,?,?,?)`, agent, sha, data, at.UnixMilli()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM versions WHERE agent=? AND id NOT IN (SELECT id FROM versions WHERE agent=? ORDER BY id DESC LIMIT 50)`, agent, agent); err != nil {
+			return err
+		}
+		return saveScheds(tx, agent, sts)
+	})
 }
 
-func (d *DB) Versions(agent string, limit int) []Version {
-	out := []Version{}
+func (d *DB) Versions(agent string, limit int) ([]Version, error) {
 	rows, err := d.Query(`SELECT id,sha,at,yaml FROM versions WHERE agent=? ORDER BY id DESC LIMIT ?`, agent, limit)
 	if err != nil {
-		return out
+		return nil, err
 	}
 	defer rows.Close()
+	out := []Version{}
 	for rows.Next() {
 		var v Version
-		rows.Scan(&v.ID, &v.SHA, &v.At, &v.YAML)
+		if err := rows.Scan(&v.ID, &v.SHA, &v.At, &v.YAML); err != nil {
+			return nil, err
+		}
 		out = append(out, v)
 	}
-	return out
+	return out, rows.Err()
 }
 
 // SchedState survives edits to the YAML; it is keyed by schedule ID.
@@ -228,49 +374,75 @@ type SchedState struct {
 	Paused  string `json:"paused"` // reason, empty when running
 	Enabled bool   `json:"enabled"`
 	LastEvt int64  `json:"last_event_run"`
-	Policy  string `json:"-"`
+	Blocked bool   `json:"blocked"` // slots are being missed on purpose; do not replay them
 }
 
-func (d *DB) SchedStates(agent string) map[string]*SchedState {
-	m := map[string]*SchedState{}
+func (d *DB) SchedStates(agent string) (map[string]*SchedState, error) {
 	rows, err := d.Query(`SELECT id,data FROM schedules WHERE agent=?`, agent)
 	if err != nil {
-		return m
+		return nil, err
 	}
 	defer rows.Close()
+	m := map[string]*SchedState{}
 	for rows.Next() {
 		var id, s string
-		rows.Scan(&id, &s)
+		if err := rows.Scan(&id, &s); err != nil {
+			return nil, err
+		}
 		st := &SchedState{}
-		json.Unmarshal([]byte(s), st)
+		if err := json.Unmarshal([]byte(s), st); err != nil {
+			return nil, err
+		}
 		m[id] = st
 	}
-	return m
+	return m, rows.Err()
 }
 
-func (d *DB) SaveSched(agent, id string, s *SchedState) error {
+// SaveSchedNow is SaveSched for a change a person asked for.
+func (d *DB) SaveSchedNow(agent, id string, s *SchedState) error {
+	if err := saveSched(d, agent, id, s); err != nil {
+		return err
+	}
+	return d.Sync()
+}
+
+func (d *DB) SaveSched(agent, id string, s *SchedState) error { return saveSched(d, agent, id, s) }
+
+func saveSched(d execer, agent, id string, s *SchedState) error {
 	b, _ := json.Marshal(s)
 	_, err := d.Exec(`INSERT OR REPLACE INTO schedules(agent,id,data) VALUES(?,?,?)`, agent, id, string(b))
 	return err
 }
 
+func saveScheds(d execer, agent string, sts map[string]*SchedState) error {
+	for id, st := range sts {
+		if err := saveSched(d, agent, id, st); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type Event struct{ ID, Name, Payload string }
 
-func (d *DB) Pending(agent, sched string) (evs []Event, oldest, newest int64) {
-	rows, err := d.Query(`SELECT event_id,name,payload,received FROM events WHERE agent=? AND schedule=? AND run_id='' ORDER BY received,event_id`, agent, sched)
+// Pending lists what waits for a schedule under the event name it listens to now.
+func (d *DB) Pending(agent, sched, name string) (evs []Event, oldest, newest int64, err error) {
+	rows, err := d.Query(`SELECT event_id,name,payload,received FROM events WHERE agent=? AND schedule=? AND name=? AND run_id='' ORDER BY received,event_id`, agent, sched, name)
 	if err != nil {
-		return
+		return nil, 0, 0, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var e Event
 		var at int64
-		rows.Scan(&e.ID, &e.Name, &e.Payload, &at)
+		if err := rows.Scan(&e.ID, &e.Name, &e.Payload, &at); err != nil {
+			return nil, 0, 0, err
+		}
 		if oldest == 0 {
 			oldest = at
 		}
 		newest = at
 		evs = append(evs, e)
 	}
-	return
+	return evs, oldest, newest, rows.Err()
 }

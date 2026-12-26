@@ -50,9 +50,22 @@ func readIn(r *os.Root, name string, limit int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, limit))
 }
 
-func (d *Docker) Do(ctx context.Context, a AgentCfg, r *store.Run, cmd []string, input string, deadline time.Time, set func(string, string)) Outcome {
-	c, err := d.C.Container(ctx, a.Container)
+// createIn makes a new file. It never follows, reuses or waits on something the
+// agent put there first, such as a FIFO.
+func createIn(r *os.Root, name string, b []byte) error {
+	f, err := r.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0o644)
 	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	return errors.Join(err, f.Close())
+}
+
+func (d *Docker) Do(ctx context.Context, a AgentCfg, r *store.Run, cmd []string, input string, deadline time.Time, set func(string, string) error) Outcome {
+	c, err := d.C.Container(ctx, a.Container)
+	if ctx.Err() != nil {
+		return Outcome{Kind: "shutdown"}
+	} else if err != nil {
 		return Outcome{Kind: "unavailable", Detail: "container not found or Docker not reachable"}
 	}
 	if !c.State.Running || c.State.Paused {
@@ -70,10 +83,10 @@ func (d *Docker) Do(ctx context.Context, a AgentCfg, r *store.Run, cmd []string,
 		Env: []string{"SCHEDULE_ID=" + r.Schedule, "RUN_ID=" + r.RunID, "RUN_TRIGGER=" + r.Trigger, "SCHEDULED_FOR=" + time.UnixMilli(r.ScheduledFor).UTC().Format(time.RFC3339)}})
 	err = root.Mkdir(dir, 0o755)
 	if err == nil {
-		err = root.WriteFile(dir+"/spec.json", sp, 0o644)
+		err = createIn(root, dir+"/spec.json", sp)
 	}
 	if err == nil {
-		err = root.WriteFile(dir+"/input", []byte(input), 0o644)
+		err = createIn(root, dir+"/input", []byte(input))
 	}
 	if err != nil {
 		return Outcome{Kind: "unavailable", Detail: "run directory: " + err.Error()}
@@ -81,16 +94,43 @@ func (d *Docker) Do(ctx context.Context, a AgentCfg, r *store.Run, cmd []string,
 	id, err := d.C.CreateExec(ctx, a.Container, a.User, env, []string{helper, "run", runMount + "/" + dir})
 	if err != nil {
 		root.RemoveAll(dir)
+		if ctx.Err() != nil {
+			return Outcome{Kind: "shutdown"}
+		}
 		return Outcome{Kind: "unavailable", Detail: err.Error()}
 	}
-	set(id, dir)
-	if err := d.C.StartExec(ctx, id); err != nil && ctx.Err() == nil {
-		if x, e2 := d.C.InspectExec(ctx, id); e2 != nil || (!x.Running && x.Pid == 0) {
-			root.RemoveAll(dir)
-			return Outcome{Kind: "unavailable", Detail: err.Error()}
+	if err := set(id, dir); err != nil {
+		root.RemoveAll(dir)
+		return Outcome{Kind: "never_started", Detail: err.Error()}
+	}
+	if err := d.C.StartExec(ctx, id); err != nil && ctx.Err() == nil && d.idle(ctx, id) {
+		root.RemoveAll(dir) // should it start after all, wakron-exec finds no spec and stops
+		return Outcome{Kind: "unavailable", Detail: err.Error()}
+	}
+	// Any other error leaves it open whether the command started: wait finds out.
+	return d.wait(ctx, root, a, r.RunID, id, dir, deadline, c)
+}
+
+// idle reports that an exec certainly did not start. Not being able to ask is not
+// an answer. The start request may still be in flight, so look twice.
+func (d *Docker) idle(ctx context.Context, id string) bool {
+	for i := range 2 {
+		x, err := d.C.InspectExec(ctx, id)
+		if err != nil || x.Running || x.Pid != 0 {
+			return false
+		}
+		if x.ExitCode != nil { // Docker's own codes for "could not start it"
+			return *x.ExitCode == 126 || *x.ExitCode == 127
+		}
+		if i == 0 {
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(2 * time.Second):
+			}
 		}
 	}
-	return d.wait(ctx, root, a, r.RunID, id, dir, deadline, c)
+	return true
 }
 
 func (d *Docker) Resume(ctx context.Context, a AgentCfg, r *store.Run) Outcome {
@@ -99,22 +139,39 @@ func (d *Docker) Resume(ctx context.Context, a AgentCfg, r *store.Run) Outcome {
 		return Outcome{Kind: "interrupted", Detail: err.Error()}
 	}
 	defer root.Close()
-	if x, err := d.C.InspectExec(ctx, r.ExecID); err == nil && !x.Running && x.Pid == 0 && x.ExitCode == nil {
-		time.Sleep(2 * time.Second) // the start request may still be in flight
-		if x, err = d.C.InspectExec(ctx, r.ExecID); err == nil && !x.Running && x.Pid == 0 && x.ExitCode == nil {
-			root.RemoveAll(r.Dir)
-			return Outcome{Kind: "never_started"}
-		}
+	if d.idle(ctx, r.ExecID) {
+		root.RemoveAll(r.Dir)
+		return Outcome{Kind: "never_started"}
 	}
 	var c docker.Container
 	c.State.StartedAt = time.UnixMilli(r.Started) // any later start means a restart
 	return d.wait(ctx, root, a, r.RunID, r.ExecID, r.Dir, time.UnixMilli(r.Deadline), c)
 }
 
+func parseResult(b []byte, deadline time.Time) (Outcome, bool) {
+	var res spec.RunResult
+	if json.Unmarshal(b, &res) != nil {
+		return Outcome{}, false
+	}
+	o := Outcome{Kind: res.Outcome, Exit: res.ExitCode, Detail: res.Error}
+	switch late := deadline.Add(killGrace + backstop); o.Kind { // written inside the container: accept known values only
+	case "timeout", "cancelled", "start_failed":
+	case "exited":
+		if time.Now().After(late) && res.EndedAt.After(late) {
+			o.Kind = "timeout"
+		}
+	default:
+		o = Outcome{Kind: "supervisor_killed", Exit: -1, Detail: "invalid result"}
+	}
+	return o, true
+}
+
 func (d *Docker) wait(ctx context.Context, root *os.Root, a AgentCfg, runID, execID, dir string, deadline time.Time, c0 docker.Container) Outcome {
 	defer d.seen.Delete(runID)
 	delay, inspectAt, reaped, gone := 50*time.Millisecond, time.Now().Add(time.Second), 0, 0
 	d.seen.Store(runID, time.Now())
+	var frozen time.Time // last seen paused by `docker pause`, after the deadline
+	var done *Outcome
 	for {
 		select {
 		case <-ctx.Done():
@@ -122,19 +179,14 @@ func (d *Docker) wait(ctx context.Context, root *os.Root, a AgentCfg, runID, exe
 		case <-time.After(delay):
 		}
 		delay = min(delay*5/4, time.Second)
+		// The agent can write this file too. It counts once wakron-exec, which writes
+		// it last, is gone; until then the slot stays taken.
 		if b, err := readIn(root, dir+"/result.json", 64<<10); err == nil {
-			var res spec.RunResult
-			if json.Unmarshal(b, &res) == nil {
-				o := Outcome{Kind: res.Outcome, Exit: res.ExitCode, Detail: res.Error}
-				switch o.Kind { // written inside the container: accept known values only
-				case "exited", "timeout", "cancelled", "start_failed":
-				default:
-					o = Outcome{Kind: "supervisor_killed", Exit: -1, Detail: "invalid result"}
+			if o, ok := parseResult(b, deadline); ok {
+				if done == nil { // look at once, then at the usual pace
+					inspectAt, delay = time.Time{}, 50*time.Millisecond
 				}
-				if o.Kind == "exited" && time.Now().After(deadline.Add(killGrace+backstop)) && res.EndedAt.After(deadline.Add(killGrace+backstop)) {
-					o.Kind = "timeout"
-				}
-				return d.collect(root, a, runID, dir, o)
+				done = &o
 			}
 		}
 		if b, err := readIn(root, dir+"/progress.json", 4<<10); err == nil {
@@ -148,11 +200,25 @@ func (d *Docker) wait(ctx context.Context, root *os.Root, a AgentCfg, runID, exe
 			continue
 		}
 		inspectAt = now.Add(2 * time.Second)
+		if done != nil {
+			inspectAt = now // delay sets the pace
+		}
 		x, err := d.C.InspectExec(ctx, execID)
 		if err != nil && !errors.Is(err, docker.ErrNotFound) {
 			continue // Docker is unreachable: the run may well be fine
 		}
 		if err != nil || !x.Running {
+			if done != nil {
+				if b, err := readIn(root, dir+"/result.json", 64<<10); err == nil {
+					if o, ok := parseResult(b, deadline); ok {
+						done = &o
+					}
+				}
+				if err != nil || x.ExitCode == nil || *x.ExitCode != 0 {
+					d.reap(ctx, a, runID) // it did not end by itself, so it cleaned up nothing
+				}
+				return d.collect(root, a, runID, dir, *done)
+			}
 			if gone++; gone < 2 { // give the result file one more look
 				inspectAt = now
 				continue
@@ -164,6 +230,10 @@ func (d *Docker) wait(ctx context.Context, root *os.Root, a AgentCfg, runID, exe
 			if err != nil || !c.State.Running || c.State.StartedAt.After(c0.State.StartedAt) && !c0.State.StartedAt.IsZero() {
 				return d.collect(root, a, runID, dir, Outcome{Kind: "interrupted", Exit: -1})
 			}
+			if err == nil && x.Pid == 0 && x.ExitCode == nil && d.idle(ctx, execID) {
+				root.RemoveAll(dir)
+				return Outcome{Kind: "never_started"}
+			}
 			d.reap(ctx, a, runID)
 			k := "supervisor_killed"
 			if now.After(deadline) {
@@ -172,6 +242,14 @@ func (d *Docker) wait(ctx context.Context, root *os.Root, a AgentCfg, runID, exe
 			return d.collect(root, a, runID, dir, Outcome{Kind: k, Exit: -1, Detail: "wakron-exec ended without a result"})
 		}
 		if now.After(deadline.Add(killGrace + backstop)) {
+			// Nothing can be killed in a paused container; once it goes on,
+			// wakron-exec gets its chance to stop the run first.
+			if c, err := d.C.Container(ctx, a.Container); err == nil && c.State.Paused {
+				frozen = now
+			}
+			if now.Before(frozen.Add(killGrace + backstop)) {
+				continue
+			}
 			if reaped++; reaped > 5 {
 				return d.collect(root, a, runID, dir, Outcome{Kind: "unkillable", Exit: -1})
 			}
@@ -235,7 +313,10 @@ func (d *Docker) Cancel(a AgentCfg, r *store.Run) error {
 	if r.Dir == "" {
 		return errors.New("the run is still starting; try again")
 	}
-	return root.WriteFile(r.Dir+"/cancel", nil, 0o644)
+	if err := createIn(root, r.Dir+"/cancel", nil); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return nil // whatever stands there already: wakron-exec only looks for the name
 }
 
 func (d *Docker) Stalled(r *store.Run) bool {

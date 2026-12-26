@@ -86,14 +86,17 @@ claude setup-token      # 產生容器專用的 token
 | `paused` 且原因是 blocked | Agent 回報需要人處理 | 處理後 `schedule.resume` |
 | Agent `paused: true` | 人工暫停、當日失敗過多，或有清不掉的程序 | 看 `reason`；程序清不掉就重啟容器，再 `agent.resume` |
 | `policy_blocked` | 超過目前上限 | 改排程或放寬 `limits` |
-| `container_unavailable` | 容器沒開 | `docker start`，之後自動恢復 |
+| `container_unavailable` | 容器沒在執行 | 執行 `docker start`，之後會自動繼續。停機期間收到的事件會保留，恢復後 5 分鐘內送達；都不計入每日上限 |
+| `STORE_FAILED` | 資料庫寫不進去，常見原因是硬碟滿了 | 清出空間。排程檔會自動重新套用；被拒絕的指令要再執行一次 |
 | `skipped: overlap` | 上一輪還沒跑完 | 拉長間隔 |
+| `skipped`：`paused`、`disabled`、`tripped`、`policy_blocked`、`removed`、`event_changed` | 任務排隊或 guard 執行期間，排程被停用或修改 | 不用處理。事件會保留到該排程再次訂閱為止 |
 | `skipped: guard_false` | 檢查後沒事 | 正常，不用處理 |
 | 找不到檔案或沒有權限 | 掛載資料夾是 root 擁有，或 UID 不同 | 檢查 `agents/<id>/` 的擁有者與 `user` |
 
 ## 5. 維護
 
 - **停止與更新**：對排程器送 `SIGTERM`。執行中的任務會繼續，排程器重新啟動後接回。
-- **備份**：停止後備份整個資料目錄，或至少 `config/`、`agents/*/schedule/`、`state/`。
+- **備份**：停止後備份整個資料目錄，或至少 `config/`、`agents/*/schedule/`、`agents/*/runs/`、`state/`。少了 `runs/`，還在執行的任務會被記成失敗。
+- **輸出會保存**：Agent 印出的內容會存進 `state/` 和它自己的 `runs.json`，也會進到備份。別讓它印出金鑰。
 - **保留期限**：紀錄與輸出都保留 30 天。
 - **開機自動啟動**：見[裝成常駐服務](../README.zh-TW.md#裝成常駐服務)。

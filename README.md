@@ -13,7 +13,7 @@ A scheduler for AI agents that runs outside their containers. The name is *wake*
 
 ## Quick start
 
-You need Linux, Docker and Go, and your user must be able to run `docker`. This demo uses a fake agent that only echoes its task, so it costs no model usage.
+You need Linux, Docker Engine 25 or later, and Go, and your user must be able to run `docker`. This demo uses a fake agent that only echoes its task, so it costs no model usage.
 
 **1. Build and configure**
 
@@ -104,11 +104,11 @@ Any `limits` you leave out use these defaults:
 | Field | Default | Meaning |
 |---|---|---|
 | `max_schedules` | 30 | Most schedules an agent can have |
-| `min_interval` | 5m | Shortest interval |
+| `min_interval` | 5m | Shortest interval; at least 1s |
 | `max_runs_per_day` | 48 | Most wake-ups per day for the whole agent |
 | `min_event_gap` | 10s | Shortest gap between event wake-ups |
 | `default_timeout` | 10m | Used when a schedule has no `timeout` |
-| `lanes` | `default`: 1 slot, up to 30m; `long`: 1 slot, up to 12h | How many runs at once, and for how long |
+| `lanes` | `default`: 1 slot, up to 30m; `long`: 1 slot, up to 12h | How many runs at once, and for how long. For these two, a field you leave out keeps its default; a lane of your own needs both `slots` and `max_timeout` |
 | `queue_timeout` | 10m | A run that waits longer is skipped |
 | `stall_after` | 15m | Time without output before a run is marked as possibly stuck; it is not stopped |
 | `max_output_bytes` | 10485760 | Most output kept per run |
@@ -175,17 +175,18 @@ COPY --from=ghcr.io/mesak/wakron /schedule-bin /schedule-bin
 
 ## Known limits
 
-Wakron runs on a single host and does not retry failed runs. Notifications, a web interface and the content of tasks are out of scope; the agent or other programs handle them. Runs longer than 8 hours, Docker restarts and host reboots have not been verified yet.
+Wakron runs on a single host and does not retry failed runs. Notifications, a web interface and the content of tasks are out of scope; the agent or other programs handle them. Runs longer than 9 hours, Docker restarts and host reboots have not been verified yet.
 
 ## Tests
 
 ```bash
 test/run-unit.sh                                             # rules and a 30-day simulation, about 1 minute
 go test -tags e2e -count=1 -parallel 10 ./test/e2e           # real containers, about 1 minute
+test/run-image.sh                                            # the image and the compose example
 SOAK=15m go test -tags e2e -count=1 -timeout 40m -run TestSoak ./test/e2e
 ```
 
-The container tests only create and delete containers whose names start with `wrtest`.
+The container tests only create and delete containers whose names start with `wrtest`; the image test uses `wakron-compose-demo`.
 
 ## Layout
 

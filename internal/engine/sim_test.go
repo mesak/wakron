@@ -15,12 +15,15 @@ import (
 )
 
 type fake struct {
-	f     func(a AgentCfg, r *store.Run, cmd []string, input string) Outcome
-	calls map[string]int
+	f       func(a AgentCfg, r *store.Run, cmd []string, input string) Outcome
+	calls   map[string]int
+	cleaned []string
 }
 
-func (x *fake) Do(_ context.Context, a AgentCfg, r *store.Run, cmd []string, in string, _ time.Time, set func(string, string)) Outcome {
-	set("x", "y")
+func (x *fake) Do(_ context.Context, a AgentCfg, r *store.Run, cmd []string, in string, _ time.Time, set func(string, string) error) Outcome {
+	if set("x", "y") != nil {
+		return Outcome{Kind: "never_started"}
+	}
 	x.calls[r.RunID+"/"+cmd[0]]++
 	if x.f != nil {
 		return x.f(a, r, cmd, in)
@@ -29,7 +32,7 @@ func (x *fake) Do(_ context.Context, a AgentCfg, r *store.Run, cmd []string, in 
 }
 func (x *fake) Resume(context.Context, AgentCfg, *store.Run) Outcome { return Outcome{Kind: "exited"} }
 func (x *fake) Cancel(AgentCfg, *store.Run) error                    { return nil }
-func (x *fake) Clean(string, string, map[string]bool)                {}
+func (x *fake) Clean(_, dir string, _ map[string]bool)               { x.cleaned = append(x.cleaned, dir) }
 func (x *fake) Stalled(*store.Run) bool                              { return false }
 
 type sim struct {
@@ -63,6 +66,7 @@ func (s *sim) boot() {
 		s.t.Fatal(err)
 	}
 	db.Exec(`PRAGMA synchronous=OFF`)
+	db.Unsafe = true
 	s.Engine, err = New(context.Background(), db, s.x, s.dir, s.cfg)
 	if err != nil {
 		s.t.Fatal(err)
@@ -279,6 +283,7 @@ func TestRandomRestarts(t *testing.T) {
 		s.db.Close()
 		s.now = s.now.Add(time.Duration(rng.Intn(40)) * time.Second)
 		s.boot()
+		s.Recover()
 	}
 	for id, n := range s.x.calls {
 		if n != 1 {

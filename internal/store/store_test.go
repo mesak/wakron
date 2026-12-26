@@ -2,8 +2,11 @@ package store
 
 import (
 	"database/sql"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 )
 
 // A database from before woke_at existed is upgraded once and keeps its runs.
@@ -32,5 +35,43 @@ INSERT INTO runs VALUES('a/quiet','a','s',1,'schedule','default','skipped','guar
 			t.Fatalf("upgrade: %v %+v", err, rs)
 		}
 		db.Close()
+	}
+}
+
+// Callers that wait at the same time share one flush.
+func TestSyncIsShared(t *testing.T) {
+	d, err := Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.one.Lock() // the disk is busy
+	var wg sync.WaitGroup
+	for range 200 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := d.Sync(); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	for waiting := 0; waiting < 200; time.Sleep(time.Millisecond) {
+		d.mu.Lock()
+		if d.next != nil {
+			waiting = d.next.n
+		}
+		d.mu.Unlock()
+	}
+	d.one.Unlock()
+	wg.Wait()
+	if d.flushN != 1 {
+		t.Errorf("%d flushes for 200 callers", d.flushN)
+	}
+	if _, _, err := d.AddEvent("a", []string{"s"}, Event{ID: "1", Name: "n"}, time.Now(), 9); err != nil || d.flushN != 2 {
+		t.Errorf("an accepted event must be flushed: %v, %d flushes", err, d.flushN)
+	}
+	os.Remove(d.path + "-wal")
+	if d.Sync() == nil {
+		t.Error("a failed flush must be reported")
 	}
 }

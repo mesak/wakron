@@ -269,47 +269,64 @@ func (e *Engine) Call(method string, p Params, load func() (*Config, error)) (an
 		if len(p.Payload) > eventBytes {
 			return nil, bad("PAYLOAD_TOO_LARGE", "payload is limited to %d bytes", eventBytes)
 		}
-		subs, added := []string{}, 0
+		subs := []string{}
 		if a.active != nil {
 			for _, s := range a.active.Schedules {
-				if s.On != p.Event || !s.Enabled {
-					continue
+				if s.On == p.Event && s.Enabled {
+					subs = append(subs, s.ID)
 				}
-				if e.db.Count(`SELECT count(*) FROM events WHERE agent=? AND schedule=? AND run_id=''`, p.Agent, s.ID) >= maxPending {
-					return nil, bad("EVENT_QUEUE_FULL", "too many pending events")
-				}
-				x, err := e.db.Exec(`INSERT OR IGNORE INTO events(agent,schedule,event_id,name,payload,received) VALUES(?,?,?,?,?,?)`, p.Agent, s.ID, p.EventID, p.Event, string(p.Payload), now.UnixMilli())
-				if err != nil {
-					return nil, err
-				}
-				n, _ := x.RowsAffected()
-				added += int(n)
-				a.pending[s.ID] = true
-				subs = append(subs, s.ID)
 			}
 		}
 		if len(subs) == 0 {
 			return nil, bad("NO_SUBSCRIBER", "no enabled schedule listens to this event")
 		}
+		added, full, err := e.db.AddEvent(p.Agent, subs, store.Event{ID: p.EventID, Name: p.Event, Payload: string(p.Payload)}, now, maxPending)
+		if full {
+			return nil, bad("EVENT_QUEUE_FULL", "%v; nothing was queued", err)
+		} else if err != nil {
+			return nil, bad("STORE_FAILED", "the event was not accepted: %v", err)
+		}
+		for _, id := range subs {
+			a.pending[id] = true
+		}
 		return map[string]any{"accepted": added > 0, "duplicate": added == 0, "schedules": subs}, nil
 	case "agent.pause":
-		e.pause(a, "by_human")
+		if err := e.pause(a, "by_human"); err != nil {
+			return nil, bad("STORE_FAILED", "paused for now, but a restart would lift it; try again: %v", err)
+		}
 		return map[string]any{"paused": true}, nil
 	case "agent.resume":
-		a.paused, a.reason, a.failSince, a.dirty = false, "", now.UnixMilli(), true
-		_, err := e.db.Exec(`UPDATE agents SET paused=0, reason='', failures_since=? WHERE agent=?`, a.failSince, p.Agent)
-		return map[string]any{"paused": false}, err
+		// Everything was held back, so nothing missed until now may be replayed.
+		sts := map[string]*store.SchedState{}
+		for id, st := range a.states {
+			c := *st
+			c.Blocked = c.Blocked || a.paused
+			sts[id] = &c
+		}
+		if err := e.db.SetPause(p.Agent, false, "", now.UnixMilli(), sts); err != nil {
+			return nil, bad("STORE_FAILED", "nothing was changed: %v", err)
+		}
+		a.paused, a.reason, a.failSince, a.unsaved, a.dirty = false, "", now.UnixMilli(), false, true
+		for id, st := range sts {
+			*a.states[id] = *st
+		}
+		return map[string]any{"paused": false}, nil
 	case "schedule.pause", "schedule.resume":
 		s, st, err := find()
 		if err != nil {
 			return nil, err
 		}
-		st.Paused, a.dirty = "by_human", true
+		c := *st
+		c.Paused = "by_human"
 		if method == "schedule.resume" {
-			st.Paused, st.Tripped, st.Fails = "", false, 0
-			a.blocked[s.ID] = true
+			c.Blocked = c.Blocked || e.state(a, s) != "active"
+			c.Paused, c.Tripped, c.Fails = "", false, 0
 		}
-		return map[string]any{"paused": st.Paused != ""}, e.db.SaveSched(p.Agent, s.ID, st)
+		if err := e.db.SaveSchedNow(p.Agent, s.ID, &c); err != nil {
+			return nil, bad("STORE_FAILED", "nothing was changed: %v", err)
+		}
+		*st, a.dirty = c, true
+		return map[string]any{"paused": st.Paused != ""}, nil
 	case "file.get":
 		b, err := ReadUntrusted(e.path(p.Agent, "schedule", "schedules.yaml"), spec.MaxFileBytes)
 		if err != nil {
@@ -334,7 +351,7 @@ func (e *Engine) Call(method string, p Params, load func() (*Config, error)) (an
 		e.apply(a, []byte(p.Content), now)
 		return map[string]any{"sha256": a.activeSHA, "applied": a.activeSHA == spec.SHA([]byte(p.Content))}, nil
 	case "file.history":
-		return e.db.Versions(p.Agent, 50), nil
+		return e.db.Versions(p.Agent, 50)
 	}
 	return nil, bad("METHOD_NOT_FOUND", "unknown method")
 }

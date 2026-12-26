@@ -47,6 +47,8 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if c.MaxConcurrent == 0 {
 		c.MaxConcurrent = 8
+	} else if c.MaxConcurrent < 0 {
+		return nil, fmt.Errorf("max_concurrent must be positive")
 	}
 	seen := map[string]bool{}
 	for i := range raw.Agents {
@@ -55,6 +57,9 @@ func LoadConfig(path string) (*Config, error) {
 		nd := yaml.NewDecoder(bytes.NewReader(nb))
 		nd.KnownFields(true)
 		if err := nd.Decode(&a); err != nil {
+			return nil, fmt.Errorf("agent %d: %w", i+1, err)
+		}
+		if err := fillLanes(nb, a.Limits.Lanes); err != nil {
 			return nil, fmt.Errorf("agent %d: %w", i+1, err)
 		}
 		if !regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,63}$`).MatchString(a.ID) || seen[a.ID] {
@@ -71,8 +76,42 @@ func LoadConfig(path string) (*Config, error) {
 		if l.MaxRunsPerDay < 1 || l.MaxFailuresPerDay < 1 || l.MaxConsecutiveFailures < 1 || l.MaxSchedules < 1 || l.MaxOutputBytes < 1 || l.Lanes["default"].Slots < 1 {
 			return nil, fmt.Errorf("agent %s: limits must be positive and define a default lane", a.ID)
 		}
+		if l.MinInterval.D() < time.Second {
+			return nil, fmt.Errorf("agent %s: min_interval must be at least 1s", a.ID)
+		}
 		a.Limits.Timezone = a.Timezone
 		c.Agents = append(c.Agents, a)
 	}
 	return &c, nil
+}
+
+// fillLanes gives a lane that sets only some fields the defaults for the rest;
+// the YAML decoder replaces map entries as a whole.
+func fillLanes(agent []byte, lanes map[string]spec.Lane) error {
+	var raw struct {
+		Limits struct {
+			Lanes map[string]struct {
+				Slots      *int      `yaml:"slots"`
+				MaxTimeout *spec.Dur `yaml:"max_timeout"`
+			} `yaml:"lanes"`
+		} `yaml:"limits"`
+	}
+	if err := yaml.Unmarshal(agent, &raw); err != nil {
+		return err
+	}
+	def := spec.DefaultLimits().Lanes
+	for name, set := range raw.Limits.Lanes {
+		l := def[name]
+		if set.Slots != nil {
+			l.Slots = *set.Slots
+		}
+		if set.MaxTimeout != nil {
+			l.MaxTimeout = *set.MaxTimeout
+		}
+		if l.Slots < 1 || l.MaxTimeout <= 0 {
+			return fmt.Errorf("lane %s needs slots and max_timeout, both positive", name)
+		}
+		lanes[name] = l
+	}
+	return nil
 }

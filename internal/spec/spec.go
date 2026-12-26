@@ -369,7 +369,7 @@ func (p *parser) time(m map[string]*yaml.Node, k string) time.Time {
 	if err != nil {
 		p.add("TIME_INVALID", m[k], "%s must be RFC 3339 with an offset, e.g. 2026-12-30T10:00:00+08:00", k)
 	}
-	return t
+	return t.Truncate(time.Second) // slots, and the run IDs made from them, count in seconds
 }
 
 func (p *parser) schedule(n *yaml.Node, lim Limits, prev *File, now time.Time) *Schedule {

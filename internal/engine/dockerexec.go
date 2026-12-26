@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -214,8 +215,8 @@ func (d *Docker) wait(ctx context.Context, root *os.Root, a AgentCfg, runID, exe
 						done = &o
 					}
 				}
-				if err != nil || x.ExitCode == nil || *x.ExitCode != 0 {
-					d.reap(ctx, a, runID) // it did not end by itself, so it cleaned up nothing
+				if err != nil || x.ExitCode == nil || *x.ExitCode != 0 { // it did not end by itself, so it cleaned up nothing
+					return d.cleanup(ctx, root, a, runID, dir, *done, c0)
 				}
 				return d.collect(root, a, runID, dir, *done)
 			}
@@ -227,19 +228,18 @@ func (d *Docker) wait(ctx context.Context, root *os.Root, a AgentCfg, runID, exe
 			if err != nil && !errors.Is(err, docker.ErrNotFound) {
 				continue
 			}
-			if err != nil || !c.State.Running || c.State.StartedAt.After(c0.State.StartedAt) && !c0.State.StartedAt.IsZero() {
+			if err != nil || restarted(c, c0) {
 				return d.collect(root, a, runID, dir, Outcome{Kind: "interrupted", Exit: -1})
 			}
 			if err == nil && x.Pid == 0 && x.ExitCode == nil && d.idle(ctx, execID) {
 				root.RemoveAll(dir)
 				return Outcome{Kind: "never_started"}
 			}
-			d.reap(ctx, a, runID)
 			k := "supervisor_killed"
 			if now.After(deadline) {
 				k = "timeout"
 			}
-			return d.collect(root, a, runID, dir, Outcome{Kind: k, Exit: -1, Detail: "wakron-exec ended without a result"})
+			return d.cleanup(ctx, root, a, runID, dir, Outcome{Kind: k, Exit: -1, Detail: "wakron-exec ended without a result"}, c0)
 		}
 		if now.After(deadline.Add(killGrace + backstop)) {
 			// Nothing can be killed in a paused container; once it goes on,
@@ -258,11 +258,66 @@ func (d *Docker) wait(ctx context.Context, root *os.Root, a AgentCfg, runID, exe
 	}
 }
 
-// reap kills everything that carries this run's ID, including a frozen wakron-exec.
-func (d *Docker) reap(ctx context.Context, a AgentCfg, runID string) {
-	if id, err := d.C.CreateExec(ctx, a.Container, a.User, nil, []string{helper, "reap", runID}); err == nil {
-		d.C.StartExec(ctx, id)
+// restarted reports that nothing from the time of c0 can still be running.
+func restarted(c, c0 docker.Container) bool {
+	return !c.State.Running || c.State.StartedAt.After(c0.State.StartedAt) && !c0.State.StartedAt.IsZero()
+}
+
+// cleanup ends a run whose wakron-exec is gone. The slot is only given back once
+// no process of the run is left; if that cannot be confirmed the run is unkillable.
+func (d *Docker) cleanup(ctx context.Context, root *os.Root, a AgentCfg, runID, dir string, o Outcome, c0 docker.Container) Outcome {
+	for tries := 0; ; {
+		if d.reap(ctx, a, runID) == nil {
+			return d.collect(root, a, runID, dir, o)
+		}
+		c, err := d.C.Container(ctx, a.Container)
+		switch {
+		case ctx.Err() != nil:
+			return Outcome{Kind: "shutdown"}
+		case errors.Is(err, docker.ErrNotFound) || err == nil && restarted(c, c0):
+			return d.collect(root, a, runID, dir, o)
+		case err == nil && !c.State.Paused: // otherwise it says nothing about the processes
+			tries++
+		}
+		if tries >= 5 {
+			return d.collect(root, a, runID, dir, Outcome{Kind: "unkillable", Exit: -1, Detail: "wakron-exec is gone, but its processes may still be running"})
+		}
+		select {
+		case <-ctx.Done():
+			return Outcome{Kind: "shutdown"}
+		case <-time.After(time.Second):
+		}
 	}
+}
+
+// reap kills everything that carries this run's ID, including a frozen wakron-exec.
+// It returns nil once nothing of it is left.
+func (d *Docker) reap(ctx context.Context, a AgentCfg, runID string) error {
+	id, err := d.C.CreateExec(ctx, a.Container, a.User, nil, []string{helper, "reap", runID})
+	if err != nil {
+		return err
+	}
+	if err := d.C.StartExec(ctx, id); err != nil {
+		return err
+	}
+	for range 30 {
+		x, err := d.C.InspectExec(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !x.Running && x.ExitCode != nil {
+			if *x.ExitCode != 0 {
+				return fmt.Errorf("reap ended with %d", *x.ExitCode)
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return errors.New("reap did not end")
 }
 
 func (d *Docker) collect(root *os.Root, a AgentCfg, runID, dir string, o Outcome) Outcome {

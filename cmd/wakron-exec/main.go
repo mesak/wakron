@@ -257,4 +257,5 @@ func reap(id string) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	os.Exit(1) // something is still there
 }

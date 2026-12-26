@@ -77,8 +77,9 @@ type agent struct {
 	paused    bool
 	reason    string
 	failSince int64
-	unsaved   bool // the pause is not stored yet
-	refused   bool // the file is fine but could not be stored; read it again
+	unsaved   bool            // the pause is not stored yet
+	resave    map[string]bool // schedules whose pause is not stored yet
+	refused   bool            // the file is fine but could not be stored; read it again
 	dirty     bool
 	seenStat  string
 	statAt    time.Time
@@ -91,22 +92,23 @@ type retry struct {
 }
 
 type Engine struct {
-	mu     sync.Mutex
-	db     *store.DB
-	ex     Executor
-	dir    string
-	cfg    *Config
-	agents map[string]*agent
-	order  []string
-	queue  []*store.Run
-	ended  []*store.Run // over, but the outcome could not be stored yet
-	again  time.Time    // when to try storing them again
-	live   int
-	ctx    context.Context
-	wg     sync.WaitGroup
-	Now    func() time.Time
-	Spawn  func(func())
-	lastPr time.Time
+	mu      sync.Mutex
+	db      *store.DB
+	ex      Executor
+	dir     string
+	cfg     *Config
+	agents  map[string]*agent
+	order   []string
+	queue   []*store.Run
+	ended   []*store.Run // over, but the outcome could not be stored yet
+	unclean []*store.Run // stored, but not safe from a power cut yet, so the files stay
+	again   time.Time    // when to try storing them again
+	live    int
+	ctx     context.Context
+	wg      sync.WaitGroup
+	Now     func() time.Time
+	Spawn   func(func())
+	lastPr  time.Time
 }
 
 func New(ctx context.Context, db *store.DB, ex Executor, dir string, cfg *Config) (*Engine, error) {
@@ -179,7 +181,7 @@ func (e *Engine) loadAgent(id string) (*agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &agent{states: sts, running: map[string]*store.Run{}, pending: map[string]bool{}, retry: map[string]retry{}, last: map[string]*store.Run{}}
+	a := &agent{states: sts, running: map[string]*store.Run{}, pending: map[string]bool{}, retry: map[string]retry{}, resave: map[string]bool{}, last: map[string]*store.Run{}}
 	rs, err := e.db.Runs(`rowid IN (SELECT max(rowid) FROM runs WHERE agent=? AND ended>0 AND status<>'skipped' GROUP BY schedule)`, id)
 	if err != nil {
 		return nil, err
@@ -250,6 +252,21 @@ func (e *Engine) repolicy(a *agent) {
 		if a.states[s.ID] == nil {
 			a.states[s.ID] = &store.SchedState{}
 		}
+	}
+	for _, s := range a.active.Schedules {
+		if st := a.states[s.ID]; st.Blocked && e.state(a, s) == "active" {
+			unblock(s, st, e.Now())
+			e.db.SaveSched(a.cfg.ID, s.ID, st)
+		}
+	}
+}
+
+// unblock lets a schedule go on. What it missed on purpose is not replayed;
+// everything due after now is still to come.
+func unblock(s *spec.Schedule, st *store.SchedState, now time.Time) {
+	st.Blocked = false
+	if !s.At.After(now) { // also true when there is no `at`
+		st.Cursor = max(st.Cursor, now.UnixMilli())
 	}
 }
 
@@ -354,7 +371,7 @@ func (e *Engine) apply(a *agent, b []byte, now time.Time) []spec.Issue {
 			}
 		}
 	}
-	if err := e.db.Apply(a.cfg.ID, sha, b, now, sts); err != nil {
+	if err := e.db.Apply(a.cfg.ID, sha, b, now, sts); !changed(err) { // if a power cut undoes it, the file is still there
 		log.Printf("agent=%s store: %v", a.cfg.ID, err)
 		a.issues, a.refused = []spec.Issue{{Code: "STORE_FAILED", Message: "could not store the new version; trying again"}}, true
 		return a.issues
@@ -396,11 +413,13 @@ func (e *Engine) state(a *agent, s *spec.Schedule) string {
 	return "active"
 }
 
-func (e *Engine) Tick() {
+func (e *Engine) Tick() { e.start(e.tick()...) }
+
+func (e *Engine) tick() (clean []func()) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := e.Now()
-	e.storeAgain(now)
+	clean = e.storeAgain(now)
 	for _, id := range e.order {
 		a := e.agents[id]
 		e.checkFile(a, now)
@@ -426,8 +445,10 @@ func (e *Engine) Tick() {
 				os.Remove(f)
 			}
 		}
-		e.db.Exec(`DELETE FROM events WHERE received<? AND run_id<>''`, now.AddDate(0, 0, -30).UnixMilli())
+		// Events of a run that is not over may still have to be delivered again.
+		e.db.Exec(`DELETE FROM events WHERE received<? AND run_id<>'' AND run_id NOT IN (SELECT run_id FROM runs WHERE status IN ('queued','running'))`, old.UnixMilli())
 	}
+	return clean
 }
 
 func (e *Engine) fire(a *agent, s *spec.Schedule, now time.Time) {
@@ -439,12 +460,9 @@ func (e *Engine) fire(a *agent, s *spec.Schedule, now time.Time) {
 		}
 		return
 	}
-	if st.Blocked { // just released: do not replay what was missed on purpose
-		st.Blocked = false
+	if st.Blocked {
+		unblock(s, st, now)
 		delete(a.next, s.ID)
-		if !s.At.After(now) { // also true when there is no `at`
-			st.Cursor = max(st.Cursor, now.UnixMilli())
-		}
 		e.db.SaveSched(a.cfg.ID, s.ID, st)
 	}
 	if s.On != "" {
@@ -643,17 +661,28 @@ func (e *Engine) dispatch(now time.Time) {
 	}
 }
 
-func (e *Engine) setter(r *store.Run) func(string, string) error {
+// setter stores the exec ID and then gives the final word on the start. A pause
+// that comes before this point holds the run back; after it, the run counts as
+// started and goes on.
+func (e *Engine) setter(a *agent, r *store.Run) func(string, string) error {
 	return func(id, dir string) error {
 		e.mu.Lock()
 		r.ExecID, r.Dir = id, dir
 		err := e.db.Save(r)
 		guard := r.Phase == "guard"
 		e.mu.Unlock()
-		if err != nil || guard { // a guard is simply repeated after a crash
+		if err == nil && !guard { // a guard is simply repeated after a crash
+			err = e.db.Sync() // without the lock: the disk may be slow
+		}
+		if err != nil {
 			return err
 		}
-		return e.db.Sync() // without the lock: the disk may be slow
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if why := e.held(a, r); why != "" {
+			return errors.New(why)
+		}
+		return nil
 	}
 }
 
@@ -666,7 +695,7 @@ func (e *Engine) execute(a *agent, cfg AgentCfg, r *store.Run) {
 		e.mu.Lock()
 		r.Phase = "guard"
 		e.mu.Unlock()
-		o := e.ex.Do(e.ctx, cfg, r, s.Guard.Command, "", e.Now().Add(s.Guard.Timeout.D()), e.setter(r))
+		o := e.ex.Do(e.ctx, cfg, r, s.Guard.Command, "", e.Now().Add(s.Guard.Timeout.D()), e.setter(a, r))
 		switch {
 		case o.Kind == "exited" && o.Exit == 0:
 			g := o.Stdout
@@ -706,27 +735,40 @@ func (e *Engine) execute(a *agent, cfg AgentCfg, r *store.Run) {
 		st.LastEvt = woke.UnixMilli() // the gap runs from here, not from when it was queued
 		e.db.SaveSched(r.Agent, r.Schedule, st)
 	}
+	cfg = a.cfg // it may have changed while the guard was running
 	// Counted from now on, so that runs starting together cannot pass the limit;
 	// settle takes it back if the agent was not reached.
 	r.Phase, r.Woke, r.WokeAt, r.ExecID, r.Dir = "main", true, woke.UnixMilli(), "", ""
 	d := woke.Add(s.EffectiveTimeout(cfg.Limits))
 	r.Deadline = d.UnixMilli()
-	e.db.Save(r)
+	err := e.db.Save(r)
 	a.dirty = true
 	e.mu.Unlock()
 	if guardDir != "" {
 		e.ex.Clean(r.Agent, guardDir, nil)
 	}
-	e.settle(a, r, e.ex.Do(e.ctx, cfg, r, cfg.Command, input, d, e.setter(r)), "")
+	if err != nil { // it would not be counted
+		e.settle(a, r, Outcome{Kind: "never_started", Detail: err.Error()}, "")
+		return
+	}
+	e.settle(a, r, e.ex.Do(e.ctx, cfg, r, cfg.Command, input, d, e.setter(a, r)), "")
 }
 
+// clean removes the files of a run once nothing can undo its stored outcome.
 func (e *Engine) clean(r *store.Run) {
 	e.mu.Lock()
 	dir, stored := r.Dir, r.Stored
 	e.mu.Unlock()
-	if stored && dir != "" {
-		e.ex.Clean(r.Agent, dir, nil)
+	if !stored || dir == "" {
+		return
 	}
+	if err := e.db.Sync(); err != nil {
+		e.mu.Lock()
+		e.unclean = append(e.unclean, r)
+		e.mu.Unlock()
+		return
+	}
+	e.ex.Clean(r.Agent, dir, nil)
 }
 
 func firstOf(s ...string) string {
@@ -769,6 +811,11 @@ func (e *Engine) settle(a *agent, r *store.Run, o Outcome, prefix string) {
 		r.Woke, r.WokeAt = false, 0
 		e.mu.Unlock()
 		e.done(a, r, "failure", "container_unavailable", false)
+	case "start_failed": // it never saw the prompt, but somebody has to repair the command
+		e.mu.Lock()
+		r.Woke, r.WokeAt = false, 0
+		e.mu.Unlock()
+		e.done(a, r, "failure", o.Kind, true)
 	case "interrupted":
 		e.done(a, r, "interrupted", "container_restarted", false)
 	case "never_started":
@@ -803,14 +850,16 @@ func (e *Engine) end(a *agent, r *store.Run, status, reason string, counts bool)
 
 // finish ends a run. Until the outcome is stored the run keeps its files and its
 // place in a.running, so a crash can still find the result and nothing overtakes it.
-func (e *Engine) finish(a *agent, r *store.Run, status, reason string, counts bool) {
+func (e *Engine) finish(a *agent, r *store.Run, status, reason string, counts bool) error {
 	r.Status, r.Reason, r.Ended, r.CountsFail, r.Phase, r.Stalled = status, reason, e.Now().UnixMilli(), counts, "", false
 	r.Input = "" // the prompt snapshot stays; payloads live in events
 	a.dirty = true
-	if err := e.commit(a, r); err != nil {
+	err := e.commit(a, r)
+	if err != nil {
 		log.Printf("run=%s store: %v; trying again", r.RunID, err)
 		e.ended = append(e.ended, r)
 	}
+	return err
 }
 
 func (e *Engine) commit(a *agent, r *store.Run) error {
@@ -822,6 +871,9 @@ func (e *Engine) commit(a *agent, r *store.Run) error {
 	if st != nil {
 		c := *st
 		next = &c
+		if release {
+			next.LastEvt = 0 // no wake-up, so no gap to keep; the retry has its own pace
+		}
 		switch {
 		case r.Status == "success" || r.Status == "no_op":
 			next.Fails = 0
@@ -873,26 +925,37 @@ func (e *Engine) commit(a *agent, r *store.Run) error {
 	return nil
 }
 
-// storeAgain repeats writes that failed, for as long as it takes.
-func (e *Engine) storeAgain(now time.Time) {
+// storeAgain repeats writes that failed, for as long as it takes. It returns the
+// cleaning that is due now, to be done without the lock.
+func (e *Engine) storeAgain(now time.Time) (clean []func()) {
 	if now.Before(e.again) {
-		return
+		return nil
 	}
 	e.again = now.Add(time.Second)
 	for _, a := range e.agents {
 		if a.unsaved {
 			a.unsaved = e.db.SetPause(a.cfg.ID, true, a.reason, a.failSince, nil) != nil
 		}
+		for id := range a.resave {
+			if e.db.SaveSchedNow(a.cfg.ID, id, a.states[id]) == nil {
+				delete(a.resave, id)
+			}
+		}
 	}
+	for _, r := range e.unclean {
+		clean = append(clean, func() { e.clean(r) })
+	}
+	e.unclean = nil
 	var keep []*store.Run
 	for _, r := range e.ended {
 		if e.commit(e.agents[r.Agent], r) != nil {
 			keep = append(keep, r)
-		} else if agent, dir := r.Agent, r.Dir; dir != "" {
-			e.start(func() { e.ex.Clean(agent, dir, nil) })
+		} else {
+			clean = append(clean, func() { e.clean(r) })
 		}
 	}
 	e.ended = keep
+	return clean
 }
 
 // pause holds the agent at once, even if that cannot be stored yet.
@@ -924,8 +987,12 @@ func (e *Engine) recover() (resume []func(), err error) {
 			keep[r.Dir] = true
 		}
 	}
-	for _, id := range e.order {
-		e.ex.Clean(id, "", keep)
+	if err := e.db.Sync(); err != nil { // the outcomes may not be on the disk yet
+		log.Printf("old run files stay for now: %v", err)
+	} else {
+		for _, id := range e.order {
+			e.ex.Clean(id, "", keep)
+		}
 	}
 	for _, r := range rs {
 		a := e.agents[r.Agent]

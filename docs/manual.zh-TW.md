@@ -84,10 +84,11 @@ claude setup-token      # 產生容器專用的 token
 | `errors` 有內容 | 檔案寫錯，仍在跑上一份有效版本 | 依行號修正 |
 | `tripped` | 這筆排程連續失敗 | 查 `runs.list status=failure`，修好後 `schedule.resume` |
 | `paused` 且原因是 blocked | Agent 回報需要人處理 | 處理後 `schedule.resume` |
-| Agent `paused: true` | 人工暫停、當日失敗過多，或有清不掉的程序 | 看 `reason`；程序清不掉就重啟容器，再 `agent.resume` |
+| Agent `paused: true` | 人工暫停、當日失敗過多，或無法確認已結束的程序 | 看 `reason`；程序清不掉就重啟容器，再 `agent.resume` |
 | `policy_blocked` | 超過目前上限 | 改排程或放寬 `limits` |
 | `container_unavailable` | 容器沒在執行 | 執行 `docker start`，之後會自動繼續。停機期間收到的事件會保留，恢復後 5 分鐘內送達；都不計入每日上限 |
-| `STORE_FAILED` | 資料庫寫不進去，常見原因是硬碟滿了 | 清出空間。排程檔會自動重新套用；被拒絕的指令要再執行一次 |
+| `start_failed` | Agent 的 `command` 或 `workdir` 寫錯，指令沒有啟動 | 修正 `agents.yaml` 並執行 `config.reload`，再 `schedule.resume`。事件會保留 |
+| `STORE_FAILED` | 資料庫寫不進去，常見原因是硬碟滿了 | 清出空間。排程檔會自動重新套用；指令的錯誤訊息會說明是否已生效；沒有生效就再執行一次 |
 | `skipped: overlap` | 上一輪還沒跑完 | 拉長間隔 |
 | `skipped`：`paused`、`disabled`、`tripped`、`policy_blocked`、`removed`、`event_changed` | 任務排隊或 guard 執行期間，排程被停用或修改 | 不用處理。事件會保留到該排程再次訂閱為止 |
 | `skipped: guard_false` | 檢查後沒事 | 正常，不用處理 |

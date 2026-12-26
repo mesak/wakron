@@ -84,10 +84,11 @@ Start with `schedules.list`. `errors` shows problems in the schedule file, and `
 | Something in `errors` | The file is invalid; the last valid version is still running | Fix the lines it names |
 | `tripped` | The schedule failed several times in a row | Look at `runs.list status=failure`, fix the cause, then run `schedule.resume` |
 | `paused`, reason blocked | The agent reported that a person is needed | Deal with it, then run `schedule.resume` |
-| Agent has `paused: true` | Paused by hand, too many failures that day, or a process that could not be killed | Check `reason`. For a stuck process, restart the container. Then run `agent.resume` |
+| Agent has `paused: true` | Paused by hand, too many failures that day, or processes of a run that could not be ended for certain | Check `reason`. For a stuck process, restart the container. Then run `agent.resume` |
 | `policy_blocked` | The schedule is over the current limits | Change the schedule or raise `limits` |
 | `container_unavailable` | The container is not running | Run `docker start`; wake-ups then continue on their own. Events that arrived meanwhile are kept and delivered within 5 minutes. None of this uses up the daily limit |
-| `STORE_FAILED` | The database cannot be written, often because the disk is full | Free some space. A schedule file is applied again on its own; repeat a command that was refused |
+| `start_failed` | The agent's `command` or `workdir` is wrong, so nothing was started | Correct it in `agents.yaml` and run `config.reload`, then `schedule.resume`. Events are kept |
+| `STORE_FAILED` | The database cannot be written, often because the disk is full | Free some space. A schedule file is applied again on its own. For a command, the message says whether it took effect; repeat it if nothing was changed |
 | `skipped: overlap` | The previous run has not finished | Use a longer interval |
 | `skipped`: `paused`, `disabled`, `tripped`, `policy_blocked`, `removed` or `event_changed` | The schedule was stopped or changed while the run was waiting or its guard was running | Nothing. Events are kept until the schedule listens to them again |
 | `skipped: guard_false` | The guard found nothing to do | Nothing; this is normal |

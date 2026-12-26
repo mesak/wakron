@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -548,7 +549,15 @@ func TestManyAgents(t *testing.T) {
 	}
 	sort.Ints(late)
 	t.Logf("runs=%d failed=%d overlap=%d start delay p50=%dms p99=%dms max=%dms", total, bad, busy, late[len(late)/2], late[len(late)*99/100], late[len(late)-1])
-	if bad > 0 || total < 700 || busy > total/2 {
+	allowed := total / 20
+	var load float64
+	if b, _ := os.ReadFile("/proc/loadavg"); len(b) > 0 {
+		fmt.Sscan(string(b), &load)
+	}
+	if load > float64(runtime.NumCPU()) { // too busy to judge the speed
+		allowed = total / 2
+	}
+	if bad > 0 || total < 700 || busy > allowed {
 		t.Error("runs lost or failed")
 	}
 }

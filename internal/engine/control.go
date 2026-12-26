@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -164,6 +165,9 @@ type Params struct {
 	Limit    int             `json:"limit"`
 }
 
+// changed reports that a write took effect, even if a power cut could undo it.
+func changed(err error) bool { return err == nil || errors.Is(err, store.ErrUnsynced) }
+
 // Call handles one control request. Load reads agents.yaml for config.reload.
 func (e *Engine) Call(method string, p Params, load func() (*Config, error)) (any, error) {
 	if method == "config.reload" {
@@ -246,15 +250,25 @@ func (e *Engine) Call(method string, p Params, load func() (*Config, error)) (an
 			if r.RunID != p.RunID {
 				continue
 			}
-			if r.Status == "queued" {
+			switch r.Status {
+			case "running":
+			case "queued":
 				for i, q := range e.queue {
 					if q == r {
 						e.queue = append(e.queue[:i:i], e.queue[i+1:]...)
 						break
 					}
 				}
-				e.finish(a, r, "cancelled", "by_request", false)
+				err := e.finish(a, r, "cancelled", "by_request", false)
+				if err == nil {
+					err = e.db.Sync()
+				}
+				if err != nil {
+					return nil, bad("STORE_FAILED", "cancelled for now, but a restart could bring it back; the scheduler keeps trying: %v", err)
+				}
 				return map[string]any{"cancelled": true}, nil
+			default:
+				return nil, bad("STORE_FAILED", "the run is over (%s), but that is not stored yet; the scheduler keeps trying", r.Status)
 			}
 			if err := e.ex.Cancel(a.cfg, r); err != nil {
 				return nil, bad("CANCEL_FAILED", "%v", err)
@@ -283,16 +297,19 @@ func (e *Engine) Call(method string, p Params, load func() (*Config, error)) (an
 		added, full, err := e.db.AddEvent(p.Agent, subs, store.Event{ID: p.EventID, Name: p.Event, Payload: string(p.Payload)}, now, maxPending)
 		if full {
 			return nil, bad("EVENT_QUEUE_FULL", "%v; nothing was queued", err)
-		} else if err != nil {
+		} else if !changed(err) {
 			return nil, bad("STORE_FAILED", "the event was not accepted: %v", err)
 		}
 		for _, id := range subs {
 			a.pending[id] = true
 		}
+		if err != nil {
+			return nil, bad("STORE_FAILED", "the event is queued; send it again with the same event_id to make sure: %v", err)
+		}
 		return map[string]any{"accepted": added > 0, "duplicate": added == 0, "schedules": subs}, nil
 	case "agent.pause":
 		if err := e.pause(a, "by_human"); err != nil {
-			return nil, bad("STORE_FAILED", "paused for now, but a restart would lift it; try again: %v", err)
+			return nil, bad("STORE_FAILED", "paused for now, but a restart could lift it; the scheduler keeps trying: %v", err)
 		}
 		return map[string]any{"paused": true}, nil
 	case "agent.resume":
@@ -301,14 +318,22 @@ func (e *Engine) Call(method string, p Params, load func() (*Config, error)) (an
 		for id, st := range a.states {
 			c := *st
 			c.Blocked = c.Blocked || a.paused
+			if s := a.active.Get(id); s != nil && c.Blocked {
+				unblock(s, &c, now) // from this moment, not from the next tick
+			}
 			sts[id] = &c
 		}
-		if err := e.db.SetPause(p.Agent, false, "", now.UnixMilli(), sts); err != nil {
+		err := e.db.SetPause(p.Agent, false, "", now.UnixMilli(), sts)
+		if !changed(err) {
 			return nil, bad("STORE_FAILED", "nothing was changed: %v", err)
 		}
 		a.paused, a.reason, a.failSince, a.unsaved, a.dirty = false, "", now.UnixMilli(), false, true
 		for id, st := range sts {
 			*a.states[id] = *st
+		}
+		clear(a.next)
+		if err != nil {
+			return nil, bad("STORE_FAILED", "resumed: %v", err)
 		}
 		return map[string]any{"paused": false}, nil
 	case "schedule.pause", "schedule.resume":
@@ -319,13 +344,29 @@ func (e *Engine) Call(method string, p Params, load func() (*Config, error)) (an
 		c := *st
 		c.Paused = "by_human"
 		if method == "schedule.resume" {
-			c.Blocked = c.Blocked || e.state(a, s) != "active"
+			if c.Blocked || e.state(a, s) != "active" {
+				unblock(s, &c, now)
+			}
 			c.Paused, c.Tripped, c.Fails = "", false, 0
 		}
-		if err := e.db.SaveSchedNow(p.Agent, s.ID, &c); err != nil {
+		err = e.db.SaveSchedNow(p.Agent, s.ID, &c)
+		if method == "schedule.pause" { // it holds at once, stored or not
+			*st, a.dirty = c, true
+			if err != nil {
+				a.resave[s.ID] = true
+				return nil, bad("STORE_FAILED", "paused for now, but a restart could lift it; the scheduler keeps trying: %v", err)
+			}
+			return map[string]any{"paused": true}, nil
+		}
+		if !changed(err) {
 			return nil, bad("STORE_FAILED", "nothing was changed: %v", err)
 		}
 		*st, a.dirty = c, true
+		delete(a.next, s.ID)
+		delete(a.resave, s.ID)
+		if err != nil {
+			return nil, bad("STORE_FAILED", "resumed: %v", err)
+		}
 		return map[string]any{"paused": st.Paused != ""}, nil
 	case "file.get":
 		b, err := ReadUntrusted(e.path(p.Agent, "schedule", "schedules.yaml"), spec.MaxFileBytes)

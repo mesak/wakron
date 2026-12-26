@@ -5,6 +5,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -47,10 +48,15 @@ type flush struct {
 	err  error
 }
 
+// ErrUnsynced means that a change was made and is visible, but that a power cut
+// could still undo it. After any other error nothing was changed.
+var ErrUnsynced = errors.New("stored, but a power cut could still undo it")
+
 // Sync returns once everything committed so far would survive a power cut. SQLite
 // itself does not wait for that here. It is needed where the outside world relies
 // on the answer: a command is about to start, an event was accepted, a pause was
-// confirmed. Losing any other write only means working it out again.
+// confirmed, the files of a finished run are about to go. Losing any other write
+// only means working it out again.
 //
 // Callers that arrive together share one flush, so many runs can start at once.
 func (d *DB) Sync() error {
@@ -75,7 +81,10 @@ func (d *DB) Sync() error {
 		close(f.done)
 	}
 	<-f.done
-	return f.err
+	if f.err != nil {
+		return fmt.Errorf("%w: %v", ErrUnsynced, f.err)
+	}
+	return nil
 }
 
 // flush needs only the write-ahead log: SQLite flushes the database file itself

@@ -15,6 +15,23 @@ https://github.com/user-attachments/assets/9b3bec01-220a-442b-a51b-711e5a82d880
 - **A bad edit does not stop the schedule**: a file is applied only if all of it is valid. Otherwise the previous version stays active.
 - **Restarting the scheduler does not interrupt running tasks**: it picks them up again and does not run them twice.
 
+## What it is for
+
+- **A daily job for an agent.** Run Wakron as a service and write the schedule yourself. You need no agent framework, only a container with a command-line agent such as Claude Code or Codex. For example, a report every morning:
+
+  ```yaml
+  version: 2
+  schedules:
+    - id: morning-report
+      name: Morning report
+      schedule: {cron: "0 8 * * *", timezone: Asia/Taipei}
+      prompt: Collect yesterday's sales figures and email me a summary.
+  ```
+
+- **A part of your own AI assistant.** The agent plans its own follow-ups, and your other programs wake it with events. Wakron is only the clock: chat, memory and tools are up to you.
+
+Wakron does not deliver results. The agent sends them with its own tools, or your program reads them with `wakron runs.list`.
+
 ## Install
 
 The host needs Linux and Docker Engine 25 or later. There are builds for `amd64` and `arm64`.
@@ -130,6 +147,8 @@ rm -rf "$WAKRON_DIR"
 [`examples/claude-agent/`](examples/claude-agent/) runs Claude Code. Its [`CLAUDE.md`](examples/claude-agent/CLAUDE.md) tells the agent how to edit its schedule and report results; you can adapt it for other agents.
 
 In `agents.yaml`, `command` is what runs at each wake-up. The task arrives on stdin and the report goes to stdout. The exit code gives the outcome: `0` done, `10` nothing to do, `20` a person is needed, anything else is a failure.
+
+Some CLIs exit with `0` even when the agent could not do the work; both Claude Code and Codex do. Call them from a small script that turns the agent's answer into an exit code, like the example's [`agent-run`](examples/claude-agent/agent-run).
 
 Any `limits` you leave out use these defaults:
 

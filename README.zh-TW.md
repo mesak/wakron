@@ -15,6 +15,23 @@ https://github.com/user-attachments/assets/9b3bec01-220a-442b-a51b-711e5a82d880
 - **寫錯不會停擺**：整份檔案驗證通過才套用，否則沿用上一版。
 - **排程器重啟不影響執行中的任務**：重啟後接回，不重複執行。
 
+## 可以拿來做什麼
+
+- **每天自動請 Agent 做事。** 把 Wakron 裝成服務，排程由你自己寫。不需要任何 Agent 框架，只要一個容器，裡面有 Claude Code、Codex 這類可用指令執行的 Agent。例如每天早上寄報告：
+
+  ```yaml
+  version: 2
+  schedules:
+    - id: morning-report
+      name: 每日早報
+      schedule: {cron: "0 8 * * *", timezone: Asia/Taipei}
+      prompt: 整理昨天的銷售數字，把摘要寄給我。
+  ```
+
+- **當成自製 AI 助理的一部分。** Agent 自己安排後續工作，你的其他程式也能用事件叫醒它。Wakron 只負責時鐘，聊天、記憶和工具由你決定。
+
+Wakron 不負責送出結果：由 Agent 用自己的工具送，或由你的程式用 `wakron runs.list` 讀取。
+
 ## 安裝
 
 主機需要 Linux 和 Docker Engine 25 以上，提供 `amd64` 與 `arm64` 兩種版本。
@@ -130,6 +147,8 @@ rm -rf "$WAKRON_DIR"
 [`examples/claude-agent/`](examples/claude-agent/) 是 Claude Code 的範例；其中的 [`CLAUDE.md`](examples/claude-agent/CLAUDE.md)（英文；[中文版](examples/claude-agent/CLAUDE.zh-TW.md)）說明 Agent 如何修改排程與回報結果，可用於其他 Agent。
 
 `agents.yaml` 的 `command` 是每次喚醒時執行的指令：任務從 stdin 進來，stdout 是回報，結束碼 `0` 完成、`10` 沒事可做、`20` 需要人處理、其他為失敗。
+
+有些 CLI 就算 Agent 沒做成，結束碼仍是 `0`，Claude Code 和 Codex 都是如此。請用小腳本呼叫，把 Agent 的回答轉成結束碼，寫法見範例的 [`agent-run`](examples/claude-agent/agent-run)。
 
 `limits` 沒寫就用預設值：
 

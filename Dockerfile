@@ -7,6 +7,7 @@ RUN go mod download
 COPY build.sh ./
 COPY cmd cmd
 COPY internal internal
+COPY examples examples
 ARG TARGETOS TARGETARCH
 RUN GOOS=$TARGETOS GOARCH=$TARGETARCH ./build.sh
 

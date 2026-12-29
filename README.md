@@ -63,88 +63,46 @@ apk add --allow-untrusted ./wakron_linux_amd64.apk
 
 ## Quick start
 
-Your user must be able to run `docker`. This demo uses a fake agent that only echoes its task, so it costs no model usage.
-
-**1. Configure**
+Your user must be able to run `docker`. Then one command sets up an agent:
 
 ```bash
-export BIN="$(dirname "$(readlink -f "$(command -v wakron)")")"
-export WAKRON_DIR=~/wakron-demo
-mkdir -p "$WAKRON_DIR/config"
-cat > "$WAKRON_DIR/config/agents.yaml" <<YAML
-version: 2
-agents:
-  - id: demo
-    container: wakron-demo-agent
-    user: "$(id -u)"
-    command: ["sh", "-c", "echo I received this task:; cat"]
-    limits:
-      min_interval: 10s
-YAML
+wakron init
 ```
 
-**2. Start the scheduler**
+It asks which agent, when to run every day and what to do. Then it builds a container, starts the scheduler, has you log in, and runs the task once. Nothing you already have is overwritten. If it stops halfway, run it again with the same name.
 
-Start it before you create the container, because it creates the folders to mount. In the other order, Docker creates them owned by root.
-
-```bash
-nohup wakron serve > "$WAKRON_DIR/wakron.log" 2>&1 &
-sleep 2; cat "$WAKRON_DIR/wakron.log"
-```
-
-**3. Create the agent container**
+To look around first, use the demo. It only repeats its task and uses no model:
 
 ```bash
-A="$WAKRON_DIR/agents/demo"
-docker run -d --init --name wakron-demo-agent --user "$(id -u)" \
-  -v "$A/schedule:/schedule" \
-  -v "$A/runs:/schedule-run" \
-  -v "$A/status:/schedule-status:ro" \
-  -v "$BIN:/schedule-bin:ro" \
-  alpine:3 sleep infinity
-```
-
-**4. Write a schedule, as the agent would**
-
-```bash
-docker exec -i wakron-demo-agent sh -c '
-cat > /schedule/.draft.yaml
-/schedule-bin/wakron-check /schedule/.draft.yaml && mv /schedule/.draft.yaml /schedule/schedules.yaml' <<YAML
-version: 2
-schedules:
-  - id: hello
-    name: Say hello
-    schedule: {every: 10s}
-    prompt: Say good morning.
-  - id: on-order
-    name: New order
-    schedule: {on: new-order, debounce: 1s}
-    prompt: Process this order.
-YAML
-```
-
-**5. Send an event, then check the results**
-
-```bash
-sleep 12
-wakron event.emit agent_id=demo event=new-order event_id=order-1 payload='{"id":1}'
-sleep 3
+wakron init --agent demo --name demo --at 08:00 --task "Say good morning." --run
 wakron runs.list agent_id=demo limit=3
 ```
 
-It works if you see `"status": "success"` and the task text in `output`.
-
-**6. Remove the demo**
+To remove the demo, delete its entry from `~/.local/share/wakron/data/config/agents.yaml`, then run:
 
 ```bash
-docker rm -f wakron-demo-agent
-kill %1; sleep 1
-rm -rf "$WAKRON_DIR"
+wakron config.reload
+docker rm -f wakron-demo && docker rmi wakron-demo
+rm -r ~/.local/share/wakron/data/{agents,setup}/demo
 ```
 
-## Connect a real agent
+## Change what the agent does
 
-[`examples/claude-agent/`](examples/claude-agent/) runs Claude Code. Its [`CLAUDE.md`](examples/claude-agent/CLAUDE.md) tells the agent how to edit its schedule and report results; you can adapt it for other agents.
+Everything `init` makes is a plain file in `~/.local/share/wakron/data`:
+
+| File | Contents |
+|---|---|
+| `agents/NAME/schedule/schedules.yaml` | When to wake up and what to do. The agent edits it too; a change takes effect in about a second |
+| `config/agents.yaml` | The limits. Run `wakron config.reload` after a change |
+| `setup/NAME/workspace/` | The agent's working folder, with its rules in `CLAUDE.md` or `AGENTS.md` |
+| `setup/NAME/agent.env` | Model and other settings. Run `setup/NAME/up.sh` after a change |
+| `setup/NAME/Dockerfile` | The programs in the container. Run `setup/NAME/up.sh` after a change, or `setup/NAME/up.sh update` to get the newest version of the agent |
+
+The agent can do anything inside its container, including reading its own login and using the network. Give it only the files and keys it needs.
+
+## Connect another agent
+
+`wakron init --agent custom` prints the settings for a container of your own. The images for [Claude Code](examples/claude-agent/) and [Codex](examples/codex-agent/) are good starting points. [`CLAUDE.md`](examples/claude-agent/CLAUDE.md) tells the agent how to edit its schedule and report results; it works for any agent.
 
 In `agents.yaml`, `command` is what runs at each wake-up. The task arrives on stdin and the report goes to stdout. The exit code gives the outcome: `0` done, `10` nothing to do, `20` a person is needed, anything else is a failure.
 
@@ -170,7 +128,7 @@ For container requirements, troubleshooting and maintenance, see the [operations
 
 ## Commands
 
-Set `WAKRON_DIR`, then run `wakron METHOD name=value`.
+Run `wakron METHOD name=value`. Set `WAKRON_DIR` if the data is not in `~/.local/share/wakron/data`.
 
 | To do this | Run |
 |---|---|
@@ -212,7 +170,22 @@ docker compose up -d
 docker compose exec wakron wakron agents.list
 ```
 
-Then write a schedule as in step 4 of the [quick start](#quick-start), using the container name `wakron-compose-demo`. Run other commands the same way as `agents.list` above. To remove the demo, run `docker compose down` and delete `data`.
+Then write a schedule, as the agent would:
+
+```bash
+docker exec -i wakron-compose-demo sh -c '
+cat > /schedule/.draft.yaml
+/schedule-bin/wakron-check /schedule/.draft.yaml && mv /schedule/.draft.yaml /schedule/schedules.yaml' <<YAML
+version: 2
+schedules:
+  - id: hello
+    name: Say hello
+    schedule: {every: 5m}
+    prompt: Say good morning.
+YAML
+```
+
+Run other commands the same way as `agents.list` above. To remove the demo, run `docker compose down` and delete `data`.
 
 Create `data` yourself first; otherwise Docker creates it owned by root. In your own agent image, one line adds the validator and the run supervisor, so you do not need to mount `/schedule-bin`:
 
@@ -237,6 +210,7 @@ test/run-unit.sh                                             # rules and a 30-da
 go test -tags e2e -count=1 -parallel 10 ./test/e2e           # real containers, about 1 minute
 test/run-image.sh                                            # the image and the compose example
 test/run-install.sh && test/run-packages.sh                  # the installer, and the packages in Debian, Ubuntu and Alpine
+test/run-init.sh                                             # wakron init, from installing to a finished run
 SOAK=15m go test -tags e2e -count=1 -timeout 40m -run TestSoak ./test/e2e
 ```
 

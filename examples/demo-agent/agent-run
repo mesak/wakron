@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stands in for an agent: it only repeats its task and uses no model.
+echo "I received this task:"; cat

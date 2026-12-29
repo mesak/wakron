@@ -63,88 +63,46 @@ apk add --allow-untrusted ./wakron_linux_amd64.apk
 
 ## 快速上手
 
-目前使用者要能執行 `docker`。這裡用一個只會回話的假 Agent，不花模型額度。
-
-**① 建立設定**
+目前使用者要能執行 `docker`。之後一個指令就能設好一個 Agent：
 
 ```bash
-export BIN="$(dirname "$(readlink -f "$(command -v wakron)")")"
-export WAKRON_DIR=~/wakron-demo
-mkdir -p "$WAKRON_DIR/config"
-cat > "$WAKRON_DIR/config/agents.yaml" <<YAML
-version: 2
-agents:
-  - id: demo
-    container: wakron-demo-agent
-    user: "$(id -u)"
-    command: ["sh", "-c", "echo 我收到任務：; cat"]
-    limits:
-      min_interval: 10s
-YAML
+wakron init
 ```
 
-**② 啟動排程器**
+它會問你要用哪個 Agent、每天幾點執行、要做什麼，接著建好容器、啟動排程器、請你登入，再試跑一次。你原有的設定不會被覆蓋。中途停下來的話，用同一個名稱再執行一次就會接著做。
 
-要先啟動排程器，再建立容器：資料夾由它建立，順序反了 Docker 會建成 root 擁有。
-
-```bash
-nohup wakron serve > "$WAKRON_DIR/wakron.log" 2>&1 &
-sleep 2; cat "$WAKRON_DIR/wakron.log"
-```
-
-**③ 建立 Agent 容器**
+想先看看的話，用試玩版。它只會重複任務內容，不花模型額度：
 
 ```bash
-A="$WAKRON_DIR/agents/demo"
-docker run -d --init --name wakron-demo-agent --user "$(id -u)" \
-  -v "$A/schedule:/schedule" \
-  -v "$A/runs:/schedule-run" \
-  -v "$A/status:/schedule-status:ro" \
-  -v "$BIN:/schedule-bin:ro" \
-  alpine:3 sleep infinity
-```
-
-**④ 以 Agent 的身分寫一份排程**
-
-```bash
-docker exec -i wakron-demo-agent sh -c '
-cat > /schedule/.draft.yaml
-/schedule-bin/wakron-check /schedule/.draft.yaml && mv /schedule/.draft.yaml /schedule/schedules.yaml' <<YAML
-version: 2
-schedules:
-  - id: hello
-    name: 打招呼
-    schedule: {every: 10s}
-    prompt: 說聲早安。
-  - id: on-order
-    name: 新訂單
-    schedule: {on: new-order, debounce: 1s}
-    prompt: 處理這筆訂單。
-YAML
-```
-
-**⑤ 看結果，再送一個事件叫醒它**
-
-```bash
-sleep 12
-wakron event.emit agent_id=demo event=new-order event_id=order-1 payload='{"id":1}'
-sleep 3
+wakron init --agent demo --name demo --at 08:00 --task "說早安" --run
 wakron runs.list agent_id=demo limit=3
 ```
 
-看到 `"status": "success"`，且 `output` 有任務內容，就成功了。
-
-**⑥ 清掉示範**
+要移除試玩版，先從 `~/.local/share/wakron/data/config/agents.yaml` 刪掉它那一段，再執行：
 
 ```bash
-docker rm -f wakron-demo-agent
-kill %1; sleep 1
-rm -rf "$WAKRON_DIR"
+wakron config.reload
+docker rm -f wakron-demo && docker rmi wakron-demo
+rm -r ~/.local/share/wakron/data/{agents,setup}/demo
 ```
 
-## 接上真實的 Agent
+## 修改 Agent 的工作
 
-[`examples/claude-agent/`](examples/claude-agent/) 是 Claude Code 的範例；其中的 [`CLAUDE.md`](examples/claude-agent/CLAUDE.md)（英文；[中文版](examples/claude-agent/CLAUDE.zh-TW.md)）說明 Agent 如何修改排程與回報結果，可用於其他 Agent。
+`init` 產生的都是一般檔案，放在 `~/.local/share/wakron/data`：
+
+| 檔案 | 內容 |
+|---|---|
+| `agents/名稱/schedule/schedules.yaml` | 何時醒來、做什麼。Agent 也會改它，改完約 1 秒生效 |
+| `config/agents.yaml` | 上限。改完執行 `wakron config.reload` |
+| `setup/名稱/workspace/` | Agent 的工作資料夾，規則寫在 `CLAUDE.md` 或 `AGENTS.md` |
+| `setup/名稱/agent.env` | 模型等設定。改完執行 `setup/名稱/up.sh` |
+| `setup/名稱/Dockerfile` | 容器裡的程式。改完執行 `setup/名稱/up.sh`；要更新 Agent 版本就執行 `setup/名稱/up.sh update` |
+
+Agent 在自己的容器裡什麼都能做，包括讀取自己的登入資料和使用網路。只給它需要的檔案和金鑰。
+
+## 接上其他 Agent
+
+`wakron init --agent custom` 會印出自備容器需要的設定。[Claude Code](examples/claude-agent/) 和 [Codex](examples/codex-agent/) 的映像可以拿來改。[`CLAUDE.md`](examples/claude-agent/CLAUDE.md)（英文；[中文版](examples/claude-agent/CLAUDE.zh-TW.md)）說明 Agent 如何修改排程與回報結果，任何 Agent 都適用。
 
 `agents.yaml` 的 `command` 是每次喚醒時執行的指令：任務從 stdin 進來，stdout 是回報，結束碼 `0` 完成、`10` 沒事可做、`20` 需要人處理、其他為失敗。
 
@@ -170,7 +128,7 @@ rm -rf "$WAKRON_DIR"
 
 ## 指令
 
-格式是 `wakron 方法 名稱=值`，需先設好 `WAKRON_DIR`。
+格式是 `wakron 方法 名稱=值`。資料不在 `~/.local/share/wakron/data` 時，要先設好 `WAKRON_DIR`。
 
 | 想做的事 | 指令 |
 |---|---|
@@ -212,7 +170,22 @@ docker compose up -d
 docker compose exec wakron wakron agents.list
 ```
 
-接著照[快速上手](#快速上手)的步驟 ④ 寫一份排程，容器名稱改用 `wakron-compose-demo`。其他指令的執行方式和上面的 `agents.list` 一樣。要清掉示範，執行 `docker compose down` 再刪除 `data`。
+接著像 Agent 那樣寫一份排程：
+
+```bash
+docker exec -i wakron-compose-demo sh -c '
+cat > /schedule/.draft.yaml
+/schedule-bin/wakron-check /schedule/.draft.yaml && mv /schedule/.draft.yaml /schedule/schedules.yaml' <<YAML
+version: 2
+schedules:
+  - id: hello
+    name: Say hello
+    schedule: {every: 5m}
+    prompt: Say good morning.
+YAML
+```
+
+其他指令的執行方式和上面的 `agents.list` 一樣。要清掉示範，執行 `docker compose down` 再刪除 `data`。
 
 `data` 要自己先建好，否則 Docker 會建成 root 擁有。自己的 Agent 映像只要加一行，就有驗證器和執行監督程式，不必再掛載 `/schedule-bin`：
 
@@ -237,6 +210,7 @@ test/run-unit.sh                                             # 規則與 30 天�
 go test -tags e2e -count=1 -parallel 10 ./test/e2e           # 真實容器場景，約 1 分鐘
 test/run-image.sh                                            # 映像與 compose 範例
 test/run-install.sh && test/run-packages.sh                  # 安裝腳本，以及 Debian、Ubuntu、Alpine 套件
+test/run-init.sh                                             # wakron init：從安裝到試跑完成
 SOAK=15m go test -tags e2e -count=1 -timeout 40m -run TestSoak ./test/e2e
 ```
 

@@ -40,9 +40,10 @@ main() {
   echo "Installed in $home/bin"
   case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "Add $HOME/.local/bin to your PATH to run wakron." ;; esac
   command -v docker >/dev/null || echo "Docker was not found. Wakron needs it to wake agents."
-  if [ $service = yes ]; then install_service
+  if [ $service = yes ]; then install_service; echo "Set up an agent: wakron init"
   elif command -v systemctl >/dev/null && systemctl --user is-active -q wakron 2>/dev/null; then
     echo "Wakron is running. To use the new version: systemctl --user restart wakron"
+  else echo "Set up an agent: wakron init"
   fi
 }
 
@@ -73,8 +74,7 @@ WantedBy=default.target
 U
   systemctl --user daemon-reload
   systemctl --user enable -q --now wakron
-  echo "Service started. Add your agents to $home/data/config/agents.yaml, then run:"
-  echo "  WAKRON_DIR=$home/data wakron config.reload"
+  echo "Service started. Its data is in $home/data"
   echo "To keep it running after you log out: loginctl enable-linger"
 }
 

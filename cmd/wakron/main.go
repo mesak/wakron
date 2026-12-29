@@ -22,10 +22,12 @@ import (
 )
 
 const usage = `usage:
+  wakron init                       set up an agent, step by step
   wakron serve                      run the scheduler
   wakron METHOD [key=value ...]     call a running scheduler
 
-  WAKRON_DIR sets the data directory (default ./data).
+  WAKRON_DIR sets the data directory. Default: ./data if it holds a
+  configuration, else ~/.local/share/wakron/data.
   Example: wakron run.now agent_id=alice schedule_id=daily-backup
            wakron file.put agent_id=alice expected_sha256=... content=@new.yaml
 `
@@ -34,11 +36,21 @@ func main() {
 	dir := os.Getenv("WAKRON_DIR")
 	if dir == "" {
 		dir = "data"
+		if _, err := os.Stat(filepath.Join(dir, "config", "agents.yaml")); err != nil {
+			dir = defaultDir()
+		}
 	}
 	dir, _ = filepath.Abs(dir)
 	if len(os.Args) < 2 || os.Args[1] == "-h" || os.Args[1] == "--help" {
 		fmt.Print(usage)
 		os.Exit(2)
+	}
+	if os.Args[1] == "init" {
+		if err := runInit(dir, os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "\nwakron init:", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if os.Args[1] != "serve" {
 		client(dir, os.Args[1], os.Args[2:])
@@ -47,6 +59,16 @@ func main() {
 	if err := serve(dir); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// defaultDir is where install.sh and the packages keep the data of the service.
+func defaultDir() string {
+	base := os.Getenv("XDG_DATA_HOME")
+	if base == "" {
+		home, _ := os.UserHomeDir()
+		base = filepath.Join(home, ".local", "share")
+	}
+	return filepath.Join(base, "wakron", "data")
 }
 
 func client(dir, method string, args []string) {
@@ -123,13 +145,9 @@ func serve(dir string) error {
 		return err
 	}
 	defer db.Close()
-	sock := os.Getenv("DOCKER_SOCKET")
-	if sock == "" {
-		sock = "/var/run/docker.sock"
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	ex := &engine.Docker{C: docker.New(sock), Dir: dir}
+	ex := &engine.Docker{C: docker.New(dockerSocket()), Dir: dir}
 	e, err := engine.New(ctx, db, ex, dir, cfg)
 	if err != nil {
 		return err

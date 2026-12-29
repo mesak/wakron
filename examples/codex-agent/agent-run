@@ -1,0 +1,13 @@
+#!/bin/sh
+# Called by the scheduler: task on stdin, report on stdout, outcome as exit code.
+# `codex exec` ends with 0 even when it could not do the work, so it has to say so.
+# The container is the sandbox; Codex's own would block the network.
+last=$(mktemp); trap 'rm -f "$last"' EXIT
+{ cat; printf '\n\n---\nThe last line of your output must be RESULT: done, RESULT: nothing, or RESULT: blocked (a person is needed).\n'; } |
+  codex exec ${AGENT_MODEL:+-m "$AGENT_MODEL"} --skip-git-repo-check --ephemeral --dangerously-bypass-approvals-and-sandbox -o "$last" - || exit 1
+case $(grep '[^[:space:]]' "$last" | tail -n 1 | grep -o 'RESULT: *[a-z]*' | sed 's/.*: *//') in
+  done) exit 0 ;;
+  nothing) exit 10 ;;
+  blocked) exit 20 ;;
+  *) echo "agent did not report a result" >&2; exit 1 ;;
+esac

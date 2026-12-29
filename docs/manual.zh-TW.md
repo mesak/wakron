@@ -32,21 +32,14 @@
 
 很多 Agent CLI 不能自訂結束碼。範例的 [`agent-run`](../examples/claude-agent/agent-run) 會要求 Agent 在最後一行寫 `RESULT: done`、`RESULT: nothing` 或 `RESULT: blocked`，再轉成結束碼。這項要求要附在每次任務後面；只寫在規則檔，Agent 有時會忘記。
 
-### 範例：Claude Code
+### Claude Code 與 Codex
 
-```sh
-cd examples/claude-agent
-docker build -t wakron-claude .
-claude setup-token      # 產生容器專用的 token
-./save-token.sh         # 貼上 token，存到 ~/.config/wakron/claude.env
-./up.sh                 # 啟動排程器與容器，資料在 ~/wakron-claude
-```
+兩種都用 `wakron init` 設定，產生的檔案見 [README](../README.zh-TW.md#修改-agent-的工作)。
 
-- 要先用 `./build.sh` 編譯 Wakron。範例假設你的 UID 是 1000。
-- 容器內的 Agent 讀得到這個 token。
-- 預設用 Haiku，單次上限 0.5 美元。要調整，請在執行 `up.sh` 前把 `AGENT_MODEL`、`AGENT_MAX_USD` 寫進 token 檔。
-
-用其他 Agent 時，把 `CLAUDE.zh-TW.md` 裡關於排程的部分放進它的規則檔，它才知道怎麼改排程。
+- 每個 Agent 有自己的登入，放在 `setup/名稱/login`，容器內的 Agent 讀得到。不要和你自己的電腦共用登入：一邊更新後，另一邊可能會被登出。
+- Claude Code 用 Haiku，單次上限 0.5 美元；Codex 用它的預設模型。要調整就改 `setup/名稱/agent.env`，再執行 `setup/名稱/up.sh`。
+- Claude Code 也可以不登入、改用 API 金鑰：把 `ANTHROPIC_API_KEY=...` 寫進 `agent.env`。
+- `workspace/` 裡的規則檔會教 Agent 怎麼改排程。用其他 Agent 時，把那部分放進它自己的規則檔。
 
 金鑰放在容器環境，不要寫進 YAML。費用上限要在模型供應商那邊設定，Wakron 只限制喚醒次數。
 
@@ -59,7 +52,7 @@ claude setup-token      # 產生容器專用的 token
 | `id`、`container`、`command` | 是 | Agent 名稱、容器名稱、喚醒指令 |
 | `user`、`workdir` | 否 | 執行指令的使用者與工作資料夾 |
 | `timezone` | 否 | 預設 `Asia/Taipei` |
-| `limits` | 否 | 見[預設值表格](../README.zh-TW.md#接上真實的-agent) |
+| `limits` | 否 | 見[預設值表格](../README.zh-TW.md#接上其他-agent) |
 
 最上層的 `max_concurrent` 是整台主機同時執行數，預設 8。
 

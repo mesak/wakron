@@ -32,21 +32,14 @@ For the person who sets up and runs Wakron. If you have not run it yet, start wi
 
 Many agent CLIs cannot choose their exit code. The example wrapper [`agent-run`](../examples/claude-agent/agent-run) asks the agent to end with `RESULT: done`, `RESULT: nothing` or `RESULT: blocked`, then turns that line into an exit code. Repeat the request after every task: when it is only in the rules file, agents sometimes forget it.
 
-### Example: Claude Code
+### Claude Code and Codex
 
-```sh
-cd examples/claude-agent
-docker build -t wakron-claude .
-claude setup-token      # creates a token for the container
-./save-token.sh         # paste it; saved to ~/.config/wakron/claude.env
-./up.sh                 # starts the scheduler and the container; data is in ~/wakron-claude
-```
+`wakron init` sets up both. See the [README](../README.md#change-what-the-agent-does) for the files it makes.
 
-- Build Wakron with `./build.sh` first. The example assumes your UID is 1000.
-- The agent in the container can read this token.
-- It uses Haiku and at most 0.50 USD per run. To change that, set `AGENT_MODEL` and `AGENT_MAX_USD` in the token file before you run `up.sh`.
-
-For another agent, put the scheduling part of `CLAUDE.md` in its own rules file. Without it, the agent does not know how to edit its schedule.
+- Each agent has its own login, in `setup/NAME/login`. The agent in the container can read it. Do not share a login with your own computer: when one of them renews it, the other may be logged out.
+- Claude Code uses Haiku and at most 0.50 USD per run; Codex uses its default model. Change this in `setup/NAME/agent.env`, then run `setup/NAME/up.sh`.
+- Claude Code can use an API key instead of a login: put `ANTHROPIC_API_KEY=...` in `agent.env`.
+- The rules file in `workspace/` tells the agent how to edit its schedule. For another agent, copy that part to its own rules file.
 
 Keep keys in the container's environment, never in the YAML. Set a spending limit with your model provider; Wakron only limits the number of wake-ups.
 
@@ -59,7 +52,7 @@ The file is `$WAKRON_DIR/config/agents.yaml`. After a change, run `wakron config
 | `id`, `container`, `command` | yes | Agent name, container name, wake-up command |
 | `user`, `workdir` | no | User and working folder for the command |
 | `timezone` | no | Default `Asia/Taipei` |
-| `limits` | no | See the [table of defaults](../README.md#connect-a-real-agent) |
+| `limits` | no | See the [table of defaults](../README.md#connect-another-agent) |
 
 The top-level `max_concurrent` limits how many runs the whole host does at once. The default is 8.
 

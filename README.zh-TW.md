@@ -6,7 +6,7 @@
 
 **狀態：早期版本**，尚未用於正式環境。
 
-[![Wakron：準時叫醒你的 Agent。點圖看 40 秒影片。](docs/film-poster.png)](https://github.com/mesak/wakron/releases/download/v0.1.0/wakron-promo-1080p60.mp4)
+https://github.com/user-attachments/assets/9b3bec01-220a-442b-a51b-711e5a82d880
 
 <sub>40 秒影片（英文字幕）。配樂：[Nihilore](https://www.nihilore.com/)〈Eunoia〉，[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)，經剪輯並混入音效。</sub>
 

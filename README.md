@@ -6,7 +6,7 @@ A scheduler for AI agents that runs outside their containers. The name is *wake*
 
 **Status: early release.** Not yet used in production.
 
-[![Wakron: wake your agents on time. Click for the 40-second film.](docs/film-poster.png)](https://github.com/mesak/wakron/releases/download/v0.1.0/wakron-promo-1080p60.mp4)
+https://github.com/user-attachments/assets/9b3bec01-220a-442b-a51b-711e5a82d880
 
 <sub>40-second film. Music: "Eunoia" by [Nihilore](https://www.nihilore.com/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), shortened and mixed with sound effects.</sub>
 

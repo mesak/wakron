@@ -4,7 +4,11 @@ English | [繁體中文](README.zh-TW.md)
 
 A scheduler for AI agents that runs outside their containers. The name is *wake* + *cron*, pronounced "WAKE-ron". An agent edits its own `schedules.yaml`; Wakron validates it, keeps time, and wakes the agent through Docker.
 
-**Status: proof of concept.** Not yet used in production.
+**Status: early release.** Not yet used in production.
+
+[![Wakron: wake your agents on time. Click for the 40-second film.](docs/film-poster.png)](https://github.com/mesak/wakron/releases/download/v0.1.0/wakron-promo-1080p60.mp4)
+
+<sub>40-second film. Music: "Eunoia" by [Nihilore](https://www.nihilore.com/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), shortened and mixed with sound effects.</sub>
 
 - **Agents decide when to wake up**: at fixed times, at intervals, once at a given time, or on an external event.
 - **You set the limits**: minimum interval, runs per day, run time and failure cut-offs live in a file the agent cannot reach.
@@ -143,11 +147,13 @@ Set `WAKRON_DIR`, then run `wakron METHOD name=value`.
 
 ## Run with Docker
 
-The scheduler can also run in a container, so you do not need Go. The image will be published as `ghcr.io/mesak/wakron` with the first release, `v0.1.0`. Until then, build it yourself from the repository root:
+The scheduler can also run in a container, so you do not need Go. Images are published for `amd64` and `arm64`:
 
 ```bash
-docker build -t ghcr.io/mesak/wakron .
+docker pull ghcr.io/mesak/wakron:0.1.0
 ```
+
+To build it yourself, run `docker build -t ghcr.io/mesak/wakron .` in the repository root.
 
 [`examples/compose/`](examples/compose/) starts the scheduler and a demo agent:
 

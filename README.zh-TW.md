@@ -4,7 +4,11 @@
 
 在容器外獨立運作的 Agent 排程服務。名稱來自 wake（叫醒）+ cron（排程），念作「WAKE-ron」。Agent 直接改自己的 `schedules.yaml`，排程器驗證、計時，再用 Docker 喚醒它。
 
-**狀態：概念驗證**，尚未用於正式環境。
+**狀態：早期版本**，尚未用於正式環境。
+
+[![Wakron：準時叫醒你的 Agent。點圖看 40 秒影片。](docs/film-poster.png)](https://github.com/mesak/wakron/releases/download/v0.1.0/wakron-promo-1080p60.mp4)
+
+<sub>40 秒影片（英文字幕）。配樂：[Nihilore](https://www.nihilore.com/)〈Eunoia〉，[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)，經剪輯並混入音效。</sub>
 
 - **Agent 自己安排何時醒來**：固定時間、間隔、單次預約，或外部事件。
 - **管理者設定上限**：最短間隔、每日次數、執行時間與失敗熔斷都放在 Agent 碰不到的檔案。
@@ -143,11 +147,13 @@ rm -rf "$WAKRON_DIR"
 
 ## 用 Docker 執行
 
-排程器也可以放在容器裡執行，不必安裝 Go。映像會在第一版 `v0.1.0` 發布到 `ghcr.io/mesak/wakron`；在那之前，請在 repo 根目錄自行建立：
+排程器也可以放在容器裡執行，不必安裝 Go。已發布 `amd64` 與 `arm64` 映像：
 
 ```bash
-docker build -t ghcr.io/mesak/wakron .
+docker pull ghcr.io/mesak/wakron:0.1.0
 ```
+
+要自行建立的話，在 repo 根目錄執行 `docker build -t ghcr.io/mesak/wakron .`。
 
 [`examples/compose/`](examples/compose/) 會啟動排程器和一個示範 Agent：
 

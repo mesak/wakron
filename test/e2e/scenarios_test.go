@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -325,6 +326,24 @@ func TestHostileFiles(t *testing.T) {
 	}
 }
 
+// A task cannot keep its real result from being recorded, and finished
+// background processes do not pile up while it runs.
+func TestBlockedResult(t *testing.T) {
+	e := setup(t, nil, "alice")
+	block := `cd /schedule-run/*/ && echo '{"exit_code":0,"outcome":"exited"}' > result.json && mkdir .result.json; `
+	e.write("alice", job("fails", in(now), block+"exit 3"),
+		job("hangs", in(now), block+"rm result.json; mkdir -p result.json/x; sleep 60", "timeout: 3s", "lane: long"))
+	e.until(20*time.Second, "both recorded", func() bool {
+		return len(e.runs("alice", "fails", "failure")) == 1 && len(e.runs("alice", "hangs", "timeout")) == 1
+	})
+	e.write("alice", job("orphans", in(now), "for i in 1 2 3 4 5; do (sleep 0.1 &); done; sleep 8; grep -l '^State:.Z' /proc/[0-9]*/status | wc -l"))
+	e.until(20*time.Second, "orphans done", func() bool { return len(e.runs("alice", "orphans", "success")) == 1 })
+	b, _ := json.Marshal(e.runs("alice", "orphans", ""))
+	if !strings.Contains(string(b), `"output":"0\n"`) {
+		t.Errorf("zombies left: %s", b)
+	}
+}
+
 func TestIsolation(t *testing.T) {
 	e := setup(t, nil, "alice", "bob")
 	for _, c := range []string{"echo x > /schedule-status/status.json", "echo x > /schedule-bin/wakron-exec", "ls /var/run/docker.sock"} {
@@ -338,7 +357,9 @@ func TestIsolation(t *testing.T) {
 	if fi, _ := os.Stat(e.sock()); fi.Mode().Perm() != 0o660 {
 		t.Errorf("socket mode %o", fi.Mode().Perm())
 	}
-	cmd := exec.Command(filepath.Join(e.bin, "wakron"), "serve")
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(ctx, filepath.Join(e.bin, "wakron"), "serve")
 	cmd.Env = append(os.Environ(), "WAKRON_DIR="+e.dir)
 	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "another scheduler") {
 		t.Errorf("a second scheduler started: %s", out)

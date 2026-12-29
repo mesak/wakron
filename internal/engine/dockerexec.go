@@ -109,7 +109,7 @@ func (d *Docker) Do(ctx context.Context, a AgentCfg, r *store.Run, cmd []string,
 		return Outcome{Kind: "unavailable", Detail: err.Error()}
 	}
 	// Any other error leaves it open whether the command started: wait finds out.
-	return d.wait(ctx, root, a, r.RunID, id, dir, deadline, c)
+	return d.wait(ctx, root, a, r, id, dir, deadline, c)
 }
 
 // idle reports that an exec certainly did not start. Not being able to ask is not
@@ -146,7 +146,7 @@ func (d *Docker) Resume(ctx context.Context, a AgentCfg, r *store.Run) Outcome {
 	}
 	var c docker.Container
 	c.State.StartedAt = time.UnixMilli(r.Started) // any later start means a restart
-	return d.wait(ctx, root, a, r.RunID, r.ExecID, r.Dir, time.UnixMilli(r.Deadline), c)
+	return d.wait(ctx, root, a, r, r.ExecID, r.Dir, time.UnixMilli(r.Deadline), c)
 }
 
 func parseResult(b []byte, deadline time.Time) (Outcome, bool) {
@@ -158,7 +158,7 @@ func parseResult(b []byte, deadline time.Time) (Outcome, bool) {
 	switch late := deadline.Add(killGrace + backstop); o.Kind { // written inside the container: accept known values only
 	case "timeout", "cancelled", "start_failed":
 	case "exited":
-		if time.Now().After(late) && res.EndedAt.After(late) {
+		if time.Now().After(late) && (res.EndedAt.IsZero() || res.EndedAt.After(late)) {
 			o.Kind = "timeout"
 		}
 	default:
@@ -167,7 +167,8 @@ func parseResult(b []byte, deadline time.Time) (Outcome, bool) {
 	return o, true
 }
 
-func (d *Docker) wait(ctx context.Context, root *os.Root, a AgentCfg, runID, execID, dir string, deadline time.Time, c0 docker.Container) Outcome {
+func (d *Docker) wait(ctx context.Context, root *os.Root, a AgentCfg, r *store.Run, execID, dir string, deadline time.Time, c0 docker.Container) Outcome {
+	runID := r.RunID
 	defer d.seen.Delete(runID)
 	delay, inspectAt, reaped, gone := 50*time.Millisecond, time.Now().Add(time.Second), 0, 0
 	d.seen.Store(runID, time.Now())
@@ -216,9 +217,14 @@ func (d *Docker) wait(ctx context.Context, root *os.Root, a AgentCfg, runID, exe
 					}
 				}
 				if err != nil || x.ExitCode == nil || *x.ExitCode != 0 { // it did not end by itself, so it cleaned up nothing
-					return d.cleanup(ctx, root, a, runID, dir, *done, c0)
+					if err == nil { // and the result is not its own
+						if done = &(Outcome{Kind: "supervisor_killed", Exit: -1, Detail: "wakron-exec did not finish"}); now.After(deadline) {
+							done.Kind = "timeout"
+						}
+					}
+					return d.cleanup(ctx, root, a, r, dir, *done, c0)
 				}
-				return d.collect(root, a, runID, dir, *done)
+				return d.collect(root, a, r, dir, *done)
 			}
 			if gone++; gone < 2 { // give the result file one more look
 				inspectAt = now
@@ -229,7 +235,7 @@ func (d *Docker) wait(ctx context.Context, root *os.Root, a AgentCfg, runID, exe
 				continue
 			}
 			if err != nil || restarted(c, c0) {
-				return d.collect(root, a, runID, dir, Outcome{Kind: "interrupted", Exit: -1})
+				return d.collect(root, a, r, dir, Outcome{Kind: "interrupted", Exit: -1})
 			}
 			if err == nil && x.Pid == 0 && x.ExitCode == nil && d.idle(ctx, execID) {
 				root.RemoveAll(dir)
@@ -239,7 +245,7 @@ func (d *Docker) wait(ctx context.Context, root *os.Root, a AgentCfg, runID, exe
 			if now.After(deadline) {
 				k = "timeout"
 			}
-			return d.cleanup(ctx, root, a, runID, dir, Outcome{Kind: k, Exit: -1, Detail: "wakron-exec ended without a result"}, c0)
+			return d.cleanup(ctx, root, a, r, dir, Outcome{Kind: k, Exit: -1, Detail: "wakron-exec ended without a result"}, c0)
 		}
 		if now.After(deadline.Add(killGrace + backstop)) {
 			// Nothing can be killed in a paused container; once it goes on,
@@ -251,7 +257,7 @@ func (d *Docker) wait(ctx context.Context, root *os.Root, a AgentCfg, runID, exe
 				continue
 			}
 			if reaped++; reaped > 5 {
-				return d.collect(root, a, runID, dir, Outcome{Kind: "unkillable", Exit: -1})
+				return d.collect(root, a, r, dir, Outcome{Kind: "unkillable", Exit: -1})
 			}
 			d.reap(ctx, a, runID)
 		}
@@ -265,22 +271,22 @@ func restarted(c, c0 docker.Container) bool {
 
 // cleanup ends a run whose wakron-exec is gone. The slot is only given back once
 // no process of the run is left; if that cannot be confirmed the run is unkillable.
-func (d *Docker) cleanup(ctx context.Context, root *os.Root, a AgentCfg, runID, dir string, o Outcome, c0 docker.Container) Outcome {
+func (d *Docker) cleanup(ctx context.Context, root *os.Root, a AgentCfg, r *store.Run, dir string, o Outcome, c0 docker.Container) Outcome {
 	for tries := 0; ; {
-		if d.reap(ctx, a, runID) == nil {
-			return d.collect(root, a, runID, dir, o)
+		if d.reap(ctx, a, r.RunID) == nil {
+			return d.collect(root, a, r, dir, o)
 		}
 		c, err := d.C.Container(ctx, a.Container)
 		switch {
 		case ctx.Err() != nil:
 			return Outcome{Kind: "shutdown"}
 		case errors.Is(err, docker.ErrNotFound) || err == nil && restarted(c, c0):
-			return d.collect(root, a, runID, dir, o)
+			return d.collect(root, a, r, dir, o)
 		case err == nil && !c.State.Paused: // otherwise it says nothing about the processes
 			tries++
 		}
 		if tries >= 5 {
-			return d.collect(root, a, runID, dir, Outcome{Kind: "unkillable", Exit: -1, Detail: "wakron-exec is gone, but its processes may still be running"})
+			return d.collect(root, a, r, dir, Outcome{Kind: "unkillable", Exit: -1, Detail: "wakron-exec is gone, but its processes may still be running"})
 		}
 		select {
 		case <-ctx.Done():
@@ -320,22 +326,26 @@ func (d *Docker) reap(ctx context.Context, a AgentCfg, runID string) error {
 	return errors.New("reap did not end")
 }
 
-func (d *Docker) collect(root *os.Root, a AgentCfg, runID, dir string, o Outcome) Outcome {
-	tail, _ := readIn(root, dir+"/tail", 64<<10)
-	if tail == nil {
-		if tail, _ = readIn(root, dir+"/stdout", a.Limits.MaxOutputBytes); len(tail) > 64<<10 {
-			tail = tail[len(tail)-64<<10:]
+func (d *Docker) collect(root *os.Root, a AgentCfg, r *store.Run, dir string, o Outcome) Outcome {
+	guard := r.Phase == "guard"
+	last := func(name, tail string, n int) string {
+		b, _ := readIn(root, dir+"/"+tail, 64<<10)
+		if b == nil {
+			b, _ = readIn(root, dir+"/"+name, a.Limits.MaxOutputBytes)
 		}
+		return strings.ToValidUTF8(string(b[max(0, len(b)-n):]), "\uFFFD")
 	}
-	o.Stdout = strings.ToValidUTF8(string(tail), "\uFFFD")
-	if b, _ := readIn(root, dir+"/stderr", a.Limits.MaxOutputBytes); len(b) > 0 {
-		o.Stderr = strings.ToValidUTF8(string(b[max(0, len(b)-4096):]), "\uFFFD")
+	o.Stdout, o.Stderr = last("stdout", "tail", 64<<10), last("stderr", "tail.err", 4096)
+	if guard { // its output becomes input, so the start counts; it is no output of the run
+		b, _ := readIn(root, dir+"/stdout", 64<<10)
+		o.Stdout = strings.ToValidUTF8(string(b), "\uFFFD")
+		return o
 	}
 	out := filepath.Join(d.Dir, "state", "outputs", a.ID)
 	os.MkdirAll(out, 0o750)
 	for _, n := range []string{"stdout", "stderr"} {
 		if b, err := readIn(root, dir+"/"+n, a.Limits.MaxOutputBytes); err == nil && len(b) > 0 {
-			os.WriteFile(filepath.Join(out, strings.ReplaceAll(strings.TrimPrefix(runID, a.ID+"/"), "/", "_")+"."+n), b, 0o640)
+			os.WriteFile(filepath.Join(out, strings.ReplaceAll(strings.TrimPrefix(r.RunID, a.ID+"/"), "/", "_")+"."+n), b, 0o640)
 		}
 	}
 	return o

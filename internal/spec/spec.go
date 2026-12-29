@@ -350,11 +350,16 @@ func (p *parser) str(m map[string]*yaml.Node, k string, required bool) string {
 	return n.Value
 }
 
+const maxDur = 10 * 365 * 24 * time.Hour
+
 func (p *parser) dur(m map[string]*yaml.Node, k string) Dur {
 	var d Dur
 	if s := p.str(m, k, false); s != "" {
 		if err := d.UnmarshalText([]byte(s)); err != nil {
 			p.add("DURATION_INVALID", m[k], "%s %v", k, err)
+		} else if d.D() > maxDur { // larger values overflow when slots are computed
+			p.add("DURATION_INVALID", m[k], "%s is limited to %s", k, maxDur)
+			return 0
 		}
 	}
 	return d
@@ -368,6 +373,9 @@ func (p *parser) time(m map[string]*yaml.Node, k string) time.Time {
 	t, err := time.Parse(time.RFC3339, s)
 	if err != nil {
 		p.add("TIME_INVALID", m[k], "%s must be RFC 3339 with an offset, e.g. 2026-12-30T10:00:00+08:00", k)
+	} else if y := t.UTC().Year(); y < 1970 || y >= 2200 {
+		p.add("TIME_INVALID", m[k], "%s must be between the years 1970 and 2200", k)
+		return time.Time{}
 	}
 	return t.Truncate(time.Second) // slots, and the run IDs made from them, count in seconds
 }
@@ -529,10 +537,14 @@ func CheckPolicy(s *Schedule, index int, lim Limits, now time.Time) []Issue {
 		add("INTERVAL_TOO_SHORT", "every is below the limit of %s", minGap)
 	}
 	if s.cron != nil {
-		t := s.cron.Next(now)
+		loc, _ := time.LoadLocation(s.Timezone)
+		t := s.cron.Next(now.In(loc))
 		for i := 0; i < 200 && !t.IsZero(); i++ {
 			n := s.cron.Next(t)
-			if !n.IsZero() && n.Sub(t) < minGap {
+			_, before := t.Zone()
+			_, after := n.Zone()
+			// A clock change shortens one gap of a schedule that is otherwise fine.
+			if !n.IsZero() && n.Sub(t) < minGap && before == after {
 				add("INTERVAL_TOO_SHORT", "cron runs more often than the limit of %s", minGap)
 				break
 			}

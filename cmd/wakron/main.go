@@ -107,6 +107,7 @@ func serve(dir string) error {
 	if err != nil {
 		return err
 	}
+	defer lock.Close() // also keeps it from being garbage collected, which would drop the lock
 	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 		return fmt.Errorf("another scheduler already uses %s", dir)
 	}

@@ -9,7 +9,7 @@ out=$({ cat; printf '\n\n---\nThe last line of your output must be RESULT: done,
 code=$?
 printf '%s\n' "$out"
 [ $code -eq 0 ] || exit 1
-case $(printf '%s\n' "$out" | grep -o 'RESULT: *[a-z]*' | tail -n 1 | sed 's/.*: *//') in
+case $(printf '%s\n' "$out" | grep '[^[:space:]]' | tail -n 1 | grep -o 'RESULT: *[a-z]*' | sed 's/.*: *//') in
   done) exit 0 ;;
   nothing) exit 10 ;;
   blocked) exit 20 ;;

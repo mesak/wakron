@@ -21,6 +21,14 @@ func main() {
 	if len(os.Args) != 2 {
 		fail("usage: wakron-check FILE")
 	}
+	// The scheduler reads regular files only, up to the same size.
+	if st, err := os.Lstat(os.Args[1]); err != nil {
+		fail(err.Error())
+	} else if !st.Mode().IsRegular() {
+		fail("not a regular file")
+	} else if st.Size() > spec.MaxFileBytes {
+		fail(fmt.Sprintf("file exceeds %d bytes", spec.MaxFileBytes))
+	}
 	data, err := os.ReadFile(os.Args[1])
 	if err != nil {
 		fail(err.Error())
@@ -48,6 +56,9 @@ func main() {
 			t := now
 			if s.On != "" || !s.Enabled {
 				continue
+			}
+			if !s.At.IsZero() {
+				t = now.Add(-spec.AtGrace) // just passed still runs
 			}
 			loc, _ := time.LoadLocation(s.Timezone)
 			for i := 0; i < 3; i++ {

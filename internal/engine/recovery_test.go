@@ -698,7 +698,8 @@ func TestConfigLimits(t *testing.T) {
 // mock answers the few Docker calls; every path without an answer is a 503.
 func mock(t *testing.T, h func(path string) (int, string)) (*Docker, AgentCfg) {
 	t.Helper()
-	dir := t.TempDir()
+	dir, _ := os.MkdirTemp("/tmp", "wr") // a socket path is limited to 108 bytes
+	t.Cleanup(func() { os.RemoveAll(dir) })
 	os.MkdirAll(filepath.Join(dir, "agents", "a00", "runs", "old"), 0o755)
 	l, err := net.Listen("unix", filepath.Join(dir, "d.sock"))
 	if err != nil {
@@ -839,6 +840,33 @@ func TestForgedResultWaitsForTheRealEnd(t *testing.T) {
 	over.Store(true)
 	if o := <-got; o.Exit != 7 {
 		t.Errorf("%+v", o)
+	}
+}
+
+// The task blocked the real result, so wakron-exec ended with an error.
+func TestForgedResultIsNotSuccess(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		exit, kind string
+		over       time.Duration
+	}{"failed": {"125", "supervisor_killed", -time.Hour}, "late": {"125", "timeout", time.Hour}, "no end time": {"0", "timeout", time.Hour}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d, a := mock(t, func(p string) (int, string) {
+				if p == "/exec/x/json" {
+					return 200, `{"Running":false,"Pid":9,"ExitCode":` + c.exit + `}`
+				}
+				if strings.HasPrefix(p, "/exec/") {
+					return 200, `{"Running":false,"Pid":9,"ExitCode":0}`
+				}
+				return 201, `{"Id":"y","State":{"Running":true}}`
+			})
+			os.WriteFile(filepath.Join(d.Dir, "agents", "a00", "runs", "old", "result.json"), []byte(`{"exit_code":0,"outcome":"exited"}`), 0o644)
+			o := d.Resume(context.Background(), a, &store.Run{RunID: "r", ExecID: "x", Dir: "old", Deadline: time.Now().Add(-c.over).UnixMilli()})
+			if o.Kind != c.kind {
+				t.Errorf("%+v", o)
+			}
+		})
 	}
 }
 

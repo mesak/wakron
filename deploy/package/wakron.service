@@ -1,0 +1,13 @@
+[Unit]
+Description=Wakron agent scheduler
+StartLimitIntervalSec=0
+
+[Service]
+Environment=WAKRON_DIR=%h/.local/share/wakron/data
+ExecStartPre=/bin/sh -c 'mkdir -p "$WAKRON_DIR/config"; f="$WAKRON_DIR/config/agents.yaml"; [ -e "$f" ] || printf "version: 2\\nagents: []\\n" >"$f"'
+ExecStart=/usr/bin/wakron serve
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -11,4 +11,5 @@ for g in 0 1 2 3 4 5 6 7 8 9; do
 done
 wait
 grep -hE 'slots=|restarts=|^(--- |ok|FAIL|panic)' "$out"/*.log
-! grep -qv '^0$' "$out"/*.rc
+for f in "$out"/*.rc; do [ "$(cat "$f")" = 0 ] || { cat "${f%.rc}.log"; bad=1; }; done
+[ -z "${bad:-}" ]

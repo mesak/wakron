@@ -1,0 +1,19 @@
+# .deb and .apk, built by deploy/package.sh. The bin folder is what agent containers mount as /schedule-bin.
+name: wakron
+arch: ${ARCH}
+version: ${VERSION}
+section: admin
+maintainer: Mesak <233845+mesak@users.noreply.github.com>
+description: Scheduler that runs outside AI agents' containers and wakes them on time
+homepage: https://github.com/mesak/wakron
+license: MIT
+contents:
+  - {src: "${BIN}/wakron", dst: /usr/lib/wakron/bin/wakron, expand: true, file_info: {mode: 0755}}
+  - {src: "${BIN}/wakron-check", dst: /usr/lib/wakron/bin/wakron-check, expand: true, file_info: {mode: 0755}}
+  - {src: "${BIN}/wakron-exec", dst: /usr/lib/wakron/bin/wakron-exec, expand: true, file_info: {mode: 0755}}
+  - {src: /usr/lib/wakron/bin/wakron, dst: /usr/bin/wakron, type: symlink}
+  - {src: LICENSE, dst: /usr/share/doc/wakron/copyright, file_info: {mode: 0644}}
+  - {src: deploy/package/wakron.service, dst: /usr/lib/systemd/user/wakron.service, packager: deb, file_info: {mode: 0644}}
+overrides:
+  deb:
+    recommends: [docker-ce | docker.io]

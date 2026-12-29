@@ -66,8 +66,8 @@ func LoadConfig(path string) (*Config, error) {
 			return nil, fmt.Errorf("agent %d: id is invalid or repeated", i+1)
 		}
 		seen[a.ID] = true
-		if _, err := time.LoadLocation(a.Timezone); err != nil {
-			return nil, fmt.Errorf("agent %s: %w", a.ID, err)
+		if _, err := time.LoadLocation(a.Timezone); err != nil || a.Timezone == "" || a.Timezone == "Local" {
+			return nil, fmt.Errorf("agent %s: timezone must be an IANA name such as Asia/Taipei", a.ID)
 		}
 		l := a.Limits
 		if a.Container == "" || len(a.Command) == 0 {

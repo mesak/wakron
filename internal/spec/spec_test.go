@@ -96,3 +96,25 @@ func FuzzParse(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, b []byte) { Parse(b, DefaultLimits(), nil, now) })
 }
+
+func TestExtremeTimes(t *testing.T) {
+	now := time.Date(2027, 9, 1, 0, 0, 0, 0, time.UTC)
+	try := func(sched string, gap time.Duration) []Issue {
+		l := DefaultLimits()
+		l.MinInterval = Dur(gap)
+		_, iss := Parse([]byte("version: 2\nschedules:\n  - {id: abc, name: n, prompt: p, schedule: {"+sched+"}}\n"), l, nil, now)
+		return iss
+	}
+	for _, s := range []string{`every: 5m, start_at: "1734-07-12T00:10:00Z"`, `every: 2000000h`, `every: 5m, stop_at: "2300-01-01T00:00:00Z"`} {
+		if len(try(s, time.Minute)) == 0 {
+			t.Errorf("%s was accepted", s)
+		}
+	}
+	// One gap is an hour shorter when the clocks change.
+	if iss := try(`cron: "0 9 * * *", timezone: America/New_York`, 24*time.Hour); len(iss) > 0 {
+		t.Error(iss)
+	}
+	if len(try(`cron: "0 9,10 * * *", timezone: America/New_York`, 24*time.Hour)) == 0 {
+		t.Error("hourly gap was accepted")
+	}
+}

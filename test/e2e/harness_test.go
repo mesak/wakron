@@ -35,6 +35,14 @@ const command = `["sh", "-c", "f=/tmp/in.$$; cat > $f; sed '/^--- /,$d' $f > $f.
 
 const label = "wakron-e2e=1"
 
+func TestMain(m *testing.M) {
+	if out, err := exec.Command("../../build.sh").CombinedOutput(); err != nil { // never test an old build
+		fmt.Printf("%s%v\n", out, err)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
 func setup(t *testing.T, limits map[string]string, agents ...string) *env {
 	return setupImage(t, "alpine:3", limits, agents...)
 }
@@ -107,7 +115,7 @@ func (e *env) config(over map[string]string) {
 func (e *env) start() {
 	e.Helper()
 	e.cmd = exec.Command(filepath.Join(e.bin, "wakron"), "serve")
-	e.cmd.Env = append(os.Environ(), "WAKRON_DIR="+e.dir)
+	e.cmd.Env = append(os.Environ(), "WAKRON_DIR="+e.dir, "GOGC=5") // collect garbage early, as a long run would
 	e.cmd.Stdout, e.cmd.Stderr = e.log, e.log
 	if err := e.cmd.Start(); err != nil {
 		e.Fatal(err)

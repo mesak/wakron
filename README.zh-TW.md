@@ -15,15 +15,43 @@ https://github.com/user-attachments/assets/9b3bec01-220a-442b-a51b-711e5a82d880
 - **寫錯不會停擺**：整份檔案驗證通過才套用，否則沿用上一版。
 - **排程器重啟不影響執行中的任務**：重啟後接回，不重複執行。
 
-## 快速上手
+## 安裝
 
-需要 Linux、Docker Engine 25 以上、Go，且目前使用者能執行 `docker`。這裡用一個只會回話的假 Agent，不花模型額度。
+主機需要 Linux 和 Docker Engine 25 以上，提供 `amd64` 與 `arm64` 兩種版本。
 
-**① 編譯並建立設定**
+**任何 Linux**，不需要 root：
 
 ```bash
-git clone https://github.com/mesak/wakron.git && cd wakron && ./build.sh
-export PATH="$PWD/bin:$PATH" BIN="$PWD/bin"
+curl -fsSL https://raw.githubusercontent.com/mesak/wakron/main/install.sh | sh
+```
+
+腳本會核對檢查碼，再裝到 `~/.local/share/wakron/bin`，並在 `~/.local/bin` 建立 `wakron` 連結。要更新就再執行一次。想同時設成服務，把結尾改成 `| sh -s -- --service`。
+
+**Debian、Ubuntu**（ARM 主機把 `amd64` 換成 `arm64`）：
+
+```bash
+curl -fsSLO https://github.com/mesak/wakron/releases/latest/download/wakron_linux_amd64.deb
+sudo apt install ./wakron_linux_amd64.deb
+systemctl --user enable --now wakron
+```
+
+**Alpine**（用 root 執行）。套件不含 OpenRC 服務，要自己啟動 `wakron serve`：
+
+```bash
+wget https://github.com/mesak/wakron/releases/latest/download/wakron_linux_amd64.apk
+apk add --allow-untrusted ./wakron_linux_amd64.apk
+```
+
+套件沒有簽章，所以要加 `--allow-untrusted`。以服務執行時，資料放在 `~/.local/share/wakron/data`；想在登出後繼續執行，請執行 `loginctl enable-linger`。
+
+## 快速上手
+
+目前使用者要能執行 `docker`。這裡用一個只會回話的假 Agent，不花模型額度。
+
+**① 建立設定**
+
+```bash
+export BIN="$(dirname "$(readlink -f "$(command -v wakron)")")"
 export WAKRON_DIR=~/wakron-demo
 mkdir -p "$WAKRON_DIR/config"
 cat > "$WAKRON_DIR/config/agents.yaml" <<YAML
@@ -150,7 +178,7 @@ rm -rf "$WAKRON_DIR"
 排程器也可以放在容器裡執行，不必安裝 Go。已發布 `amd64` 與 `arm64` 映像：
 
 ```bash
-docker pull ghcr.io/mesak/wakron:0.1.0
+docker pull ghcr.io/mesak/wakron:0.1.1
 ```
 
 要自行建立的話，在 repo 根目錄執行 `docker build -t ghcr.io/mesak/wakron .`。
@@ -189,6 +217,7 @@ COPY --from=ghcr.io/mesak/wakron /schedule-bin /schedule-bin
 test/run-unit.sh                                             # 規則與 30 天模擬，約 1 分鐘
 go test -tags e2e -count=1 -parallel 10 ./test/e2e           # 真實容器場景，約 1 分鐘
 test/run-image.sh                                            # 映像與 compose 範例
+test/run-install.sh && test/run-packages.sh                  # 安裝腳本，以及 Debian、Ubuntu、Alpine 套件
 SOAK=15m go test -tags e2e -count=1 -timeout 40m -run TestSoak ./test/e2e
 ```
 

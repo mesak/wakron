@@ -122,7 +122,7 @@ func run(dir string) int {
 			}
 		}
 	loop:
-		for {
+		for n := 1; ; n++ {
 			select {
 			case <-exited:
 				break loop
@@ -136,6 +136,9 @@ func run(dir string) int {
 				if _, err := os.Lstat(filepath.Join(dir, "cancel")); err == nil {
 					stop("cancelled")
 					break loop
+				}
+				if n%10 == 0 {
+					reapOrphans(cmd.Process.Pid)
 				}
 				writeJSON(dir, "progress.json", spec.Progress{LastOutput: time.UnixMilli(last.Load()), Bytes: so.n.Load() + se.n.Load()})
 			}
@@ -153,20 +156,48 @@ func run(dir string) int {
 	res.StdoutBytes, res.StderrBytes = so.n.Load(), se.n.Load()
 	res.Truncated = res.StdoutBytes > rs.MaxOutput || res.StderrBytes > rs.MaxOutput
 	// The end of the output matters most, so keep it even when the head filled the file.
-	so.mu.Lock()
-	os.WriteFile(filepath.Join(dir, "tail"), so.tail[max(0, len(so.tail)-tailBytes):], 0o644)
-	so.mu.Unlock()
+	for n, c := range map[string]*capped{"tail": so, "tail.err": se} {
+		c.mu.Lock()
+		os.WriteFile(filepath.Join(dir, n), c.tail[max(0, len(c.tail)-tailBytes):], 0o644)
+		c.mu.Unlock()
+	}
 	so.f.Close()
 	se.f.Close()
-	writeJSON(dir, "result.json", res)
+	if writeJSON(dir, "result.json", res) != nil {
+		return 125 // whatever stands there now is not ours
+	}
 	return 0
 }
 
-func writeJSON(dir, name string, v any) {
+// writeJSON replaces whatever the task may have put in its way.
+func writeJSON(dir, name string, v any) error {
 	b, _ := json.Marshal(v)
-	tmp := filepath.Join(dir, "."+name)
-	if os.WriteFile(tmp, b, 0o644) == nil {
-		os.Rename(tmp, filepath.Join(dir, name))
+	tmp, dst := filepath.Join(dir, "."+name), filepath.Join(dir, name)
+	os.RemoveAll(tmp)
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	if os.Rename(tmp, dst) == nil {
+		return nil
+	}
+	os.RemoveAll(dst)
+	return os.Rename(tmp, dst)
+}
+
+// reapOrphans collects finished processes that came back to us, except the task
+// itself: cmd.Wait needs that one.
+func reapOrphans(task int) {
+	es, _ := os.ReadDir("/proc")
+	for _, e := range es {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid == task {
+			continue
+		}
+		b, _ := os.ReadFile("/proc/" + e.Name() + "/stat")
+		f := strings.Fields(string(b[bytes.LastIndexByte(b, ')')+1:]))
+		if len(f) > 1 && f[0] == "Z" && f[1] == strconv.Itoa(os.Getpid()) {
+			syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
+		}
 	}
 }
 

@@ -18,7 +18,7 @@ For the person who sets up and runs Wakron. If you have not run it yet, start wi
 | `$WAKRON_DIR/agents/<id>/schedule` | `/schedule` | read-write |
 | `$WAKRON_DIR/agents/<id>/runs` | `/schedule-run` | read-write |
 | `$WAKRON_DIR/agents/<id>/status` | `/schedule-status` | read-only |
-| the `bin/` folder you built, unless your image [already contains it](../README.md#run-with-docker) | `/schedule-bin` | read-only |
+| the folder with the three Wakron programs (`~/.local/share/wakron/bin`, or `/usr/lib/wakron/bin` from a package), unless your image [already contains it](../README.md#run-with-docker) | `/schedule-bin` | read-only |
 
 **Never mount `docker.sock` or `wakron.sock` into an agent container.** Either one would let the agent control the host.
 
@@ -43,7 +43,6 @@ claude setup-token      # creates a token for the container
 ```
 
 - Build Wakron with `./build.sh` first. The example assumes your UID is 1000.
-- Logging in with `claude setup-token` has not been tested yet. Earlier runs used a short-lived token.
 - The agent in the container can read this token.
 - It uses Haiku and at most 0.50 USD per run. To change that, set `AGENT_MODEL` and `AGENT_MAX_USD` in the token file before you run `up.sh`.
 
@@ -71,8 +70,9 @@ A check every 5 minutes is 288 wake-ups a day, well above the default `max_runs_
 The [README](../README.md#commands) lists every command. Also useful to know:
 
 - `name=@file` reads the value from a file.
-- For `file.put`, set `expected_sha256` to the `sha256` that `file.get` returned. If the file has changed since then you get `CONFLICT`; read it again and redo the edit.
-- To restore an earlier version, take its content from `file.history` and write it back with `file.put`.
+- For `file.put`, set `expected_sha256` to the `sha256` that `file.get` returned. If the file has changed since then you get `CONFLICT`; read it again and redo the edit. For an agent that has no schedule file yet, use an empty `expected_sha256=`.
+- To restore an earlier version, take its content from `file.history` and write it back with `file.put`. Remove one-time (`at`) schedules that have passed, or the file is refused.
+- `runs.get` shows the last 64 KiB of the output. The full output, up to `max_output_bytes`, is in `$WAKRON_DIR/state/outputs/<agent>/`.
 - The CLI exits with `0` for success, `1` if the request was refused, `2` for bad arguments, and `3` if it cannot reach the scheduler.
 
 ## 4. Troubleshooting
@@ -82,7 +82,7 @@ Start with `schedules.list`. `errors` shows problems in the schedule file, and `
 | You see | Cause | What to do |
 |---|---|---|
 | Something in `errors` | The file is invalid; the last valid version is still running | Fix the lines it names |
-| `tripped` | The schedule failed several times in a row | Look at `runs.list status=failure`, fix the cause, then run `schedule.resume` |
+| `tripped` | The schedule failed several times in a row | Look at `runs.list status=failure` and `status=timeout`, fix the cause, then run `schedule.resume` |
 | `paused`, reason blocked | The agent reported that a person is needed | Deal with it, then run `schedule.resume` |
 | Agent has `paused: true` | Paused by hand, too many failures that day, or processes of a run that could not be ended for certain | Check `reason`. For a stuck process, restart the container. Then run `agent.resume` |
 | `policy_blocked` | The schedule is over the current limits | Change the schedule or raise `limits` |

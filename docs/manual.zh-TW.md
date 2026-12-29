@@ -18,7 +18,7 @@
 | `$WAKRON_DIR/agents/<id>/schedule` | `/schedule` | 可寫 |
 | `$WAKRON_DIR/agents/<id>/runs` | `/schedule-run` | 可寫 |
 | `$WAKRON_DIR/agents/<id>/status` | `/schedule-status` | 唯讀 |
-| 編譯出來的 `bin/`；映像裡[已經有](../README.zh-TW.md#用-docker-執行)就不用掛 | `/schedule-bin` | 唯讀 |
+| 放 Wakron 三個程式的資料夾（`~/.local/share/wakron/bin`；用套件安裝則是 `/usr/lib/wakron/bin`）；映像裡[已經有](../README.zh-TW.md#用-docker-執行)就不用掛 | `/schedule-bin` | 唯讀 |
 
 **不要把 `docker.sock` 或 `wakron.sock` 掛進 Agent 容器**，否則 Agent 等於能控制主機。
 
@@ -43,7 +43,6 @@ claude setup-token      # 產生容器專用的 token
 ```
 
 - 要先用 `./build.sh` 編譯 Wakron。範例假設你的 UID 是 1000。
-- `claude setup-token` 這種登入方式還沒測過，之前測試用的是短期 token。
 - 容器內的 Agent 讀得到這個 token。
 - 預設用 Haiku，單次上限 0.5 美元。要調整，請在執行 `up.sh` 前把 `AGENT_MODEL`、`AGENT_MAX_USD` 寫進 token 檔。
 
@@ -71,8 +70,9 @@ claude setup-token      # 產生容器專用的 token
 完整清單在 [README](../README.zh-TW.md#指令)。補充幾點：
 
 - 值寫成 `名稱=@檔名` 會讀取檔案內容。
-- `file.put` 的 `expected_sha256` 填 `file.get` 回傳的 `sha256`。期間檔案被改過會回 `CONFLICT`，重讀再改。
-- 還原舊版：從 `file.history` 取出內容，再用 `file.put` 寫回。
+- `file.put` 的 `expected_sha256` 填 `file.get` 回傳的 `sha256`。期間檔案被改過會回 `CONFLICT`，重讀再改。Agent 還沒有排程檔時，填空值 `expected_sha256=`。
+- 還原舊版：從 `file.history` 取出內容，再用 `file.put` 寫回。已過期的一次性排程（`at`）要先刪掉，否則會被拒絕。
+- `runs.get` 只顯示最後 64 KiB 輸出；完整輸出（上限 `max_output_bytes`）在 `$WAKRON_DIR/state/outputs/<agent>/`。
 - 指令的結束碼：`0` 成功、`1` 被拒絕、`2` 參數錯誤、`3` 連不上排程器。
 
 ## 4. 出問題時
@@ -82,7 +82,7 @@ claude setup-token      # 產生容器專用的 token
 | 看到 | 原因 | 處理 |
 |---|---|---|
 | `errors` 有內容 | 檔案寫錯，仍在跑上一份有效版本 | 依行號修正 |
-| `tripped` | 這筆排程連續失敗 | 查 `runs.list status=failure`，修好後 `schedule.resume` |
+| `tripped` | 這筆排程連續失敗 | 查 `runs.list status=failure` 和 `status=timeout`，修好後 `schedule.resume` |
 | `paused` 且原因是 blocked | Agent 回報需要人處理 | 處理後 `schedule.resume` |
 | Agent `paused: true` | 人工暫停、當日失敗過多，或無法確認已結束的程序 | 看 `reason`；程序清不掉就重啟容器，再 `agent.resume` |
 | `policy_blocked` | 超過目前上限 | 改排程或放寬 `limits` |

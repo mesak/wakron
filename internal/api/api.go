@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 
@@ -66,6 +67,10 @@ func Serve(l net.Listener, e *engine.Engine, load func() (*engine.Config, error)
 				if enc.Encode(res) != nil {
 					return
 				}
+			}
+			if errors.Is(sc.Err(), bufio.ErrTooLong) {
+				enc.Encode(Response{Error: &engine.Err{Code: "REQUEST_INVALID", Message: "a request is limited to 1 MiB"}})
+				io.Copy(io.Discard, io.LimitReader(c, 64*maxLine)) // closing earlier would discard the answer
 			}
 		}()
 	}

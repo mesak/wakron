@@ -15,15 +15,43 @@ https://github.com/user-attachments/assets/9b3bec01-220a-442b-a51b-711e5a82d880
 - **A bad edit does not stop the schedule**: a file is applied only if all of it is valid. Otherwise the previous version stays active.
 - **Restarting the scheduler does not interrupt running tasks**: it picks them up again and does not run them twice.
 
-## Quick start
+## Install
 
-You need Linux, Docker Engine 25 or later, and Go, and your user must be able to run `docker`. This demo uses a fake agent that only echoes its task, so it costs no model usage.
+The host needs Linux and Docker Engine 25 or later. There are builds for `amd64` and `arm64`.
 
-**1. Build and configure**
+**Any Linux**, without root:
 
 ```bash
-git clone https://github.com/mesak/wakron.git && cd wakron && ./build.sh
-export PATH="$PWD/bin:$PATH" BIN="$PWD/bin"
+curl -fsSL https://raw.githubusercontent.com/mesak/wakron/main/install.sh | sh
+```
+
+It checks the download against its checksum and installs into `~/.local/share/wakron/bin`, with a `wakron` link in `~/.local/bin`. To update, run it again. To also run Wakron as a service, end the command with `| sh -s -- --service`.
+
+**Debian and Ubuntu** (use `arm64` instead of `amd64` on ARM):
+
+```bash
+curl -fsSLO https://github.com/mesak/wakron/releases/latest/download/wakron_linux_amd64.deb
+sudo apt install ./wakron_linux_amd64.deb
+systemctl --user enable --now wakron
+```
+
+**Alpine** (as root). The package has no OpenRC service, so start `wakron serve` yourself:
+
+```bash
+wget https://github.com/mesak/wakron/releases/latest/download/wakron_linux_amd64.apk
+apk add --allow-untrusted ./wakron_linux_amd64.apk
+```
+
+`--allow-untrusted` is needed because the package is not signed. As a service, Wakron keeps its data in `~/.local/share/wakron/data`; run `loginctl enable-linger` to keep it running after you log out.
+
+## Quick start
+
+Your user must be able to run `docker`. This demo uses a fake agent that only echoes its task, so it costs no model usage.
+
+**1. Configure**
+
+```bash
+export BIN="$(dirname "$(readlink -f "$(command -v wakron)")")"
 export WAKRON_DIR=~/wakron-demo
 mkdir -p "$WAKRON_DIR/config"
 cat > "$WAKRON_DIR/config/agents.yaml" <<YAML
@@ -150,7 +178,7 @@ Set `WAKRON_DIR`, then run `wakron METHOD name=value`.
 The scheduler can also run in a container, so you do not need Go. Images are published for `amd64` and `arm64`:
 
 ```bash
-docker pull ghcr.io/mesak/wakron:0.1.0
+docker pull ghcr.io/mesak/wakron:0.1.1
 ```
 
 To build it yourself, run `docker build -t ghcr.io/mesak/wakron .` in the repository root.
@@ -189,6 +217,7 @@ Wakron runs on a single host and does not retry failed runs. Notifications, a we
 test/run-unit.sh                                             # rules and a 30-day simulation, about 1 minute
 go test -tags e2e -count=1 -parallel 10 ./test/e2e           # real containers, about 1 minute
 test/run-image.sh                                            # the image and the compose example
+test/run-install.sh && test/run-packages.sh                  # the installer, and the packages in Debian, Ubuntu and Alpine
 SOAK=15m go test -tags e2e -count=1 -timeout 40m -run TestSoak ./test/e2e
 ```
 

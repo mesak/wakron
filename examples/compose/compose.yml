@@ -1,9 +1,9 @@
-# Wakron and one demo agent. See "Run with Docker" in the README.
+# Wakron and one demo agent. See "With Docker" in docs/manual.md.
 services:
   wakron:
     image: ghcr.io/mesak/wakron
-    user: "${UID_GID:?set UID_GID, see the README}"
-    group_add: ["${DOCKER_GID:?set DOCKER_GID, see the README}"]
+    user: "${UID_GID:?set UID_GID, see docs/manual.md}"
+    group_add: ["${DOCKER_GID:?set DOCKER_GID, see docs/manual.md}"]
     network_mode: none
     restart: unless-stopped
     volumes:

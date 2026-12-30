@@ -2,196 +2,104 @@
 
 [English](README.md) | 繁體中文
 
-在容器外獨立運作的 Agent 排程服務。名稱來自 wake（叫醒）+ cron（排程），念作「WAKE-ron」。Agent 直接改自己的 `schedules.yaml`，排程器驗證、計時，再用 Docker 喚醒它。
+[![Tests](https://img.shields.io/github/actions/workflow/status/mesak/wakron/image.yml?branch=main&label=tests)](https://github.com/mesak/wakron/actions/workflows/image.yml) [![Release](https://img.shields.io/github/v/release/mesak/wakron)](https://github.com/mesak/wakron/releases/latest) [![License: MIT](https://img.shields.io/github/license/mesak/wakron)](LICENSE) [![Go](https://img.shields.io/github/go-mod/go-version/mesak/wakron)](go.mod)
 
-**狀態：早期版本**，尚未用於正式環境。
+**在容器外執行的 AI Agent 排程器。** Agent 改自己的 YAML 決定何時醒來；上限和開關放在它碰不到的地方，由你掌握。
 
 https://github.com/user-attachments/assets/9b3bec01-220a-442b-a51b-711e5a82d880
 
 <sub>40 秒影片（英文字幕）。配樂：[Nihilore](https://www.nihilore.com/)〈Eunoia〉，[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)，經剪輯並混入音效。</sub>
 
-- **Agent 自己安排何時醒來**：固定時間、間隔、單次預約，或外部事件。
-- **管理者設定上限**：最短間隔、每日次數、執行時間與失敗熔斷都放在 Agent 碰不到的檔案。
-- **寫錯不會停擺**：整份檔案驗證通過才套用，否則沿用上一版。
-- **排程器重啟不影響執行中的任務**：重啟後接回，不重複執行。
+**狀態：早期版本**（2026 年 12 月），尚未用於正式環境。名稱來自 wake（叫醒）+ cron（排程），念作「WAKE-ron」。
 
-## 可以拿來做什麼
+## 兩個檔案，一條界線
 
-- **每天自動請 Agent 做事。** 把 Wakron 裝成服務，排程由你自己寫。不需要任何 Agent 框架，只要一個容器，裡面有 Claude Code、Codex 這類可用指令執行的 Agent。例如每天早上寄報告：
+<table>
+<tr><th>Agent 的檔案，在容器內</th><th>你的檔案，在容器外</th></tr>
+<tr><td>
 
-  ```yaml
-  version: 2
-  schedules:
-    - id: morning-report
-      name: 每日早報
-      schedule: {cron: "0 8 * * *", timezone: Asia/Taipei}
-      prompt: 整理昨天的銷售數字，把摘要寄給我。
-  ```
-
-- **當成自製 AI 助理的一部分。** Agent 自己安排後續工作，你的其他程式也能用事件叫醒它。Wakron 只負責時鐘，聊天、記憶和工具由你決定。
-
-Wakron 不負責送出結果：由 Agent 用自己的工具送，或由你的程式用 `wakron runs.list` 讀取。
-
-## 安裝
-
-主機需要 Linux 和 Docker Engine 25 以上，提供 `amd64` 與 `arm64` 兩種版本。
-
-**任何 Linux**，不需要 root：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/mesak/wakron/main/install.sh | sh
+```yaml
+# schedules.yaml
+version: 2
+schedules:
+  - id: morning-report
+    name: 每日早報
+    schedule: {cron: "0 8 * * *"}
+    prompt: 整理昨天的 commit。
 ```
 
-腳本會核對檢查碼，再裝到 `~/.local/share/wakron/bin`，並在 `~/.local/bin` 建立 `wakron` 連結。要更新就再執行一次。想同時設成服務，把結尾改成 `| sh -s -- --service`。
+</td><td>
 
-**Debian、Ubuntu**（ARM 主機把 `amd64` 換成 `arm64`）：
-
-```bash
-curl -fsSLO https://github.com/mesak/wakron/releases/latest/download/wakron_linux_amd64.deb
-sudo apt install ./wakron_linux_amd64.deb
-systemctl --user enable --now wakron
+```yaml
+# agents.yaml
+version: 2
+agents:
+  - id: claude
+    container: wakron-claude
+    command: [/usr/local/bin/agent-run]
+    limits:
+      max_runs_per_day: 12
 ```
 
-**Alpine**（用 root 執行）。套件不含 OpenRC 服務，要自己啟動 `wakron serve`：
+</td></tr>
+</table>
 
-```bash
-wget https://github.com/mesak/wakron/releases/latest/download/wakron_linux_amd64.apk
-apk add --allow-untrusted ./wakron_linux_amd64.apk
+```mermaid
+flowchart LR
+  subgraph host [主機]
+    limits[agents.yaml<br>你設的上限] --> wakron[Wakron]
+  end
+  subgraph container [Agent 容器]
+    agent[Claude Code、Codex<br>或自己的 Agent] -->|修改| file[schedules.yaml]
+  end
+  file -->|檢查後套用| wakron
+  wakron -->|準時叫醒| agent
 ```
 
-套件沒有簽章，所以要加 `--allow-untrusted`。以服務執行時，資料放在 `~/.local/share/wakron/data`；想在登出後繼續執行，請執行 `loginctl enable-linger`。
+Agent 只需要一個掛載的資料夾，不必開網路連接埠、不必接 MCP，也不必掛 `docker.sock`。
 
 ## 快速上手
 
-目前使用者要能執行 `docker`。之後一個指令就能設好一個 Agent：
+需要 Linux、Docker Engine 25 以上，以及能執行 `docker` 的使用者。
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/mesak/wakron/main/install.sh | sh
 wakron init
 ```
 
-它會問你要用哪個 Agent、每天幾點執行、要做什麼，接著建好容器、啟動排程器、請你登入，再試跑一次。你原有的設定不會被覆蓋。中途停下來的話，用同一個名稱再執行一次就會接著做。
+`wakron init` 會問你要用哪個 Agent、何時執行、做什麼，接著建好容器、請你登入，再試跑一次。選 `Demo` 就能先試玩，不用模型也不用帳號。
 
-想先看看的話，用試玩版。它只會重複任務內容，不花模型額度：
+另有 [`.deb`、`.apk` 套件](docs/manual.zh-TW.md#1-安裝更新與移除)和 [Docker 映像](docs/manual.zh-TW.md#用-docker-執行)。
 
-```bash
-wakron init --agent demo --name demo --at 08:00 --task "說早安" --run
-wakron runs.list agent_id=demo limit=3
-```
+## 文件
 
-要移除試玩版，先從 `~/.local/share/wakron/data/config/agents.yaml` 刪掉它那一段，再執行：
-
-```bash
-wakron config.reload
-docker rm -f wakron-demo && docker rmi wakron-demo
-rm -r ~/.local/share/wakron/data/{agents,setup}/demo
-```
-
-## 修改 Agent 的工作
-
-`init` 產生的都是一般檔案，放在 `~/.local/share/wakron/data`：
-
-| 檔案 | 內容 |
+| 看這份 | 用途 |
 |---|---|
-| `agents/名稱/schedule/schedules.yaml` | 何時醒來、做什麼。Agent 也會改它，改完約 1 秒生效 |
-| `config/agents.yaml` | 上限。改完執行 `wakron config.reload` |
-| `setup/名稱/workspace/` | Agent 的工作資料夾，規則寫在 `CLAUDE.md` 或 `AGENTS.md` |
-| `setup/名稱/agent.env` | 模型等設定。改完執行 `setup/名稱/up.sh` |
-| `setup/名稱/Dockerfile` | 容器裡的程式。改完執行 `setup/名稱/up.sh`；要更新 Agent 版本就執行 `setup/名稱/up.sh update` |
+| **[快速上手](docs/quickstart.zh-TW.md)** | 讓每日任務跑起來，並學會修改。只有一頁 |
+| **[詳細手冊](docs/manual.zh-TW.md)** | 查所有設定與指令、接自己的容器、排除問題 |
+| [給 Agent 的說明](examples/claude-agent/CLAUDE.zh-TW.md) | 教任何 Agent 修改自己的排程 |
 
-Agent 在自己的容器裡什麼都能做，包括讀取自己的登入資料和使用網路。只給它需要的檔案和金鑰。
+## 可以拿來做什麼
 
-## 接上其他 Agent
+- **每天請 Claude Code 或 Codex 做事。** 早報、巡檢 repo、整理摘要。排程由你寫，不需要任何 Agent 框架。
+- **當自製 AI 助理的時鐘。** Agent 自己安排後續（「兩小時後再回來看」），你的其他程式也能用事件叫醒它。聊天、記憶和工具由你決定。
 
-`wakron init --agent custom` 會印出自備容器需要的設定。[Claude Code](examples/claude-agent/) 和 [Codex](examples/codex-agent/) 的映像可以拿來改。[`CLAUDE.md`](examples/claude-agent/CLAUDE.md)（英文；[中文版](examples/claude-agent/CLAUDE.zh-TW.md)）說明 Agent 如何修改排程與回報結果，任何 Agent 都適用。
+## 為什麼用 Wakron？
 
-`agents.yaml` 的 `command` 是每次喚醒時執行的指令：任務從 stdin 進來，stdout 是回報，結束碼 `0` 完成、`10` 沒事可做、`20` 需要人處理、其他為失敗。
+**為什麼不用 cron 加 `docker exec`？** 只有一個固定任務時，那樣就夠了。但 Agent 沒辦法自己安排工作，而且中止 `docker exec` 後，容器裡的程式還會繼續跑。Wakron 時間到會結束整個任務，同一筆排程不會重疊執行，連續失敗的排程會自動停下。
 
-有些 CLI 就算 Agent 沒做成，結束碼仍是 `0`，Claude Code 和 Codex 都是如此。請用小腳本呼叫，把 Agent 的回答轉成結束碼，寫法見範例的 [`agent-run`](examples/claude-agent/agent-run)。
+**為什麼不用 Ofelia 這類 Docker 排程器？** 那類工具的任務由管理者寫。Wakron 讓 Agent 自己寫，而且不管它怎麼寫，你的上限都有效。
 
-`limits` 沒寫就用預設值：
+**為什麼不用內建排程的 Agent 框架？** 想要整套功能就用框架。Wakron 只是時鐘，任何能用指令啟動的 Agent 都能接。
 
-| 欄位 | 預設 | 意思 |
-|---|---|---|
-| `max_schedules` | 30 | 最多幾筆排程 |
-| `min_interval` | 5m | 最短間隔，至少 1s |
-| `max_runs_per_day` | 48 | 整個 Agent 每天最多喚醒次數 |
-| `min_event_gap` | 10s | 事件喚醒的最短間隔 |
-| `default_timeout` | 10m | 排程沒寫 `timeout` 時使用 |
-| `lanes` | `default` 1 個、最長 30m；`long` 1 個、最長 12h | 執行通道：同時數與最長時間。這兩個通道沒寫的欄位沿用預設；自訂通道要同時寫 `slots` 和 `max_timeout` |
-| `queue_timeout` | 10m | 排隊超過就跳過 |
-| `stall_after` | 15m | 多久沒輸出就標示可能卡住，不會終止 |
-| `max_output_bytes` | 10485760 | 每次保存的輸出上限 |
-| `max_consecutive_failures` | 3 | 單筆連錯幾次就停 |
-| `max_failures_per_day` | 10 | 整個 Agent 每天失敗幾次就暫停 |
+你會得到：
 
-容器條件、故障排除與維護見[操作手冊](docs/manual.zh-TW.md)。
+- **寫錯不會停擺。** 整份檔案都正確才套用，否則沿用上一版。
+- **沒事就不呼叫模型。** 可以先用一個小小的 `guard` 腳本檢查。
+- **重啟很安全。** 排程器重啟時，執行中的任務會繼續，也不會重複執行。
+- **錯過的任務可以補跑**，排程器或容器停機都適用。
 
-## 指令
-
-格式是 `wakron 方法 名稱=值`。資料不在 `~/.local/share/wakron/data` 時，要先設好 `WAKRON_DIR`。
-
-| 想做的事 | 指令 |
-|---|---|
-| 看所有 Agent | `agents.list` |
-| 看排程與下次時間 | `schedules.list agent_id=demo` |
-| 看紀錄 | `runs.list agent_id=demo schedule_id=hello status=failure limit=20` |
-| 看單次結果 | `runs.get agent_id=demo run_id=...` |
-| 立即執行 | `run.now agent_id=demo schedule_id=hello` |
-| 取消執行 | `run.cancel agent_id=demo run_id=...` |
-| 送事件 | `event.emit agent_id=demo event=new-order event_id=order-1 payload='{"id":1}'` |
-| 暫停／恢復 Agent | `agent.pause agent_id=demo`／`agent.resume agent_id=demo` |
-| 暫停／恢復單筆 | `schedule.pause agent_id=demo schedule_id=hello`／`schedule.resume ...` |
-| 讀排程檔 | `file.get agent_id=demo` |
-| 寫排程檔 | `file.put agent_id=demo expected_sha256=... content=@new.yaml` |
-| 看歷史版本 | `file.history agent_id=demo` |
-| 重新載入設定 | `config.reload` |
-
-## 裝成常駐服務
-
-`deploy/push-host.sh 主機` 會用 SSH 把程式裝到遠端的 `~/dockerFiles/wakron`，並設成開機自動啟動的 systemd 使用者服務。主機要先執行過 `loginctl enable-linger`，並放好 `~/dockerFiles/wakron/data/config/agents.yaml`。
-
-## 用 Docker 執行
-
-排程器也可以放在容器裡執行，不必安裝 Go。已發布 `amd64` 與 `arm64` 映像：
-
-```bash
-docker pull ghcr.io/mesak/wakron:0.2.0
-```
-
-要自行建立的話，在 repo 根目錄執行 `docker build -t ghcr.io/mesak/wakron .`。
-
-[`examples/compose/`](examples/compose/) 會啟動排程器和一個示範 Agent：
-
-```bash
-cd examples/compose
-mkdir -p data
-printf 'UID_GID=%s:%s\nDOCKER_GID=%s\n' "$(id -u)" "$(id -g)" "$(stat -c %g /var/run/docker.sock)" > .env
-docker compose up -d
-docker compose exec wakron wakron agents.list
-```
-
-接著像 Agent 那樣寫一份排程：
-
-```bash
-docker exec -i wakron-compose-demo sh -c '
-cat > /schedule/.draft.yaml
-/schedule-bin/wakron-check /schedule/.draft.yaml && mv /schedule/.draft.yaml /schedule/schedules.yaml' <<YAML
-version: 2
-schedules:
-  - id: hello
-    name: Say hello
-    schedule: {every: 5m}
-    prompt: Say good morning.
-YAML
-```
-
-其他指令的執行方式和上面的 `agents.list` 一樣。要清掉示範，執行 `docker compose down` 再刪除 `data`。
-
-`data` 要自己先建好，否則 Docker 會建成 root 擁有。自己的 Agent 映像只要加一行，就有驗證器和執行監督程式，不必再掛載 `/schedule-bin`：
-
-```dockerfile
-COPY --from=ghcr.io/mesak/wakron /schedule-bin /schedule-bin
-```
+Wakron 不負責送出結果：由 Agent 用自己的工具送，或由你的程式用 `wakron runs.list` 讀取。
 
 ## 安全須知
 

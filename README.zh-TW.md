@@ -155,7 +155,7 @@ Agent 在自己的容器裡什麼都能做，包括讀取自己的登入資料�
 排程器也可以放在容器裡執行，不必安裝 Go。已發布 `amd64` 與 `arm64` 映像：
 
 ```bash
-docker pull ghcr.io/mesak/wakron:0.1.1
+docker pull ghcr.io/mesak/wakron:0.2.0
 ```
 
 要自行建立的話，在 repo 根目錄執行 `docker build -t ghcr.io/mesak/wakron .`。

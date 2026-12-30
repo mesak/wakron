@@ -2,7 +2,7 @@
 # Install or update Wakron on a Linux host. No root needed.
 #   curl -fsSL https://raw.githubusercontent.com/mesak/wakron/main/install.sh | sh
 #   ... | sh -s -- --service     also run it as a systemd user service
-# WAKRON_VERSION=0.1.1 picks a version; the default is the latest release.
+# WAKRON_VERSION=0.2.0 picks a version; the default is the latest release.
 set -eu
 
 main() {

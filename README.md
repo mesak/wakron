@@ -155,7 +155,7 @@ Run `wakron METHOD name=value`. Set `WAKRON_DIR` if the data is not in `~/.local
 The scheduler can also run in a container, so you do not need Go. Images are published for `amd64` and `arm64`:
 
 ```bash
-docker pull ghcr.io/mesak/wakron:0.1.1
+docker pull ghcr.io/mesak/wakron:0.2.0
 ```
 
 To build it yourself, run `docker build -t ghcr.io/mesak/wakron .` in the repository root.

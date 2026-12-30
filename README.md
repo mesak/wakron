@@ -197,11 +197,12 @@ COPY --from=ghcr.io/mesak/wakron /schedule-bin /schedule-bin
 
 - Never mount `docker.sock` or `wakron.sock` into an agent container. Either one would let the agent control the host. Only the scheduler's own container needs `docker.sock`.
 - `max_runs_per_day` limits wake-ups, not cost. Set a spending limit with your model provider.
+- The agent writes its own `guard` commands. A `guard` that finds nothing to do is not counted, although it may itself have called a model, for up to 5 minutes each time.
 - An agent can fill the disk that holds `schedule/` and `runs/`. For production, use a file system with quotas.
 
 ## Known limits
 
-Wakron runs on a single host and does not retry failed runs. Notifications, a web interface and the content of tasks are out of scope; the agent or other programs handle them. Runs longer than 9 hours, Docker restarts and host reboots have not been verified yet.
+Wakron runs on a single host and does not retry failed runs. If the container was not running at the scheduled time, `catchup: latest` makes up for it. Notifications, a web interface and the content of tasks are out of scope; the agent or other programs handle them. Runs longer than 9 hours, Docker restarts and host reboots have not been verified yet.
 
 ## Tests
 

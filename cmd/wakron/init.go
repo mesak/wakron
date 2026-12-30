@@ -553,7 +553,7 @@ func (s *setup) schedule() error {
 schedules:
   - id: daily
     name: Daily job
-    schedule: {cron: "%d %d * * *"}
+    schedule: {cron: "%d %d * * *", catchup: latest, catchup_window: 6h}
     prompt: %s
 `, t.Minute(), t.Hour(), task)}, nil)
 }

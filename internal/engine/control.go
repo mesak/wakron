@@ -259,7 +259,7 @@ func (e *Engine) Call(method string, p Params, load func() (*Config, error)) (an
 						break
 					}
 				}
-				err := e.finish(a, r, "cancelled", "by_request", false)
+				err := e.finish(a, r, "cancelled", byRequest, false)
 				if err == nil {
 					err = e.db.Sync()
 				}
@@ -270,8 +270,20 @@ func (e *Engine) Call(method string, p Params, load func() (*Config, error)) (an
 			default:
 				return nil, bad("STORE_FAILED", "the run is over (%s), but that is not stored yet; the scheduler keeps trying", r.Status)
 			}
-			if err := e.ex.Cancel(a.cfg, r); err != nil {
-				return nil, bad("CANCEL_FAILED", "%v", err)
+			// Remembered with the run: what is running now may be the guard, or may be
+			// over already, and the agent must not be started after that.
+			r.Cancel = true
+			err := e.db.Save(r)
+			if err == nil {
+				err = e.db.Sync()
+			}
+			if r.Dir != "" {
+				if cerr := e.ex.Cancel(a.cfg, r); cerr != nil && r.Phase == "main" {
+					return nil, bad("CANCEL_FAILED", "%v", cerr)
+				}
+			}
+			if err != nil {
+				return nil, bad("STORE_FAILED", "cancelled for now, but a restart could bring it back: %v", err)
 			}
 			return map[string]any{"requested": true}, nil
 		}

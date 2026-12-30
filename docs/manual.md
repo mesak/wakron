@@ -58,6 +58,16 @@ The top-level `max_concurrent` limits how many runs the whole host does at once.
 
 A check every 5 minutes is 288 wake-ups a day, well above the default `max_runs_per_day` of 48. Raise the limit, or use a `guard`: when it finds nothing to do, the run does not count.
 
+`min_interval` applies to each repeating schedule by itself. It does not space out one-time (`at`) schedules, or different schedules that are due at the same moment; only `max_runs_per_day` limits those.
+
+A schedule that should still run after an outage needs `catchup: latest`:
+
+```yaml
+schedule: {cron: "0 8 * * *", catchup: latest, catchup_window: 6h}
+```
+
+It then runs once when the scheduler or the container is back, if that is within `catchup_window` (default 1h). Only the latest missed time is made up for. `wakron init` sets this for the daily job. Nothing is made up for after a pause, or once the agent has been started.
+
 ## 3. Commands
 
 The [README](../README.md#commands) lists every command. Also useful to know:
@@ -79,7 +89,7 @@ Start with `schedules.list`. `errors` shows problems in the schedule file, and `
 | `paused`, reason blocked | The agent reported that a person is needed | Deal with it, then run `schedule.resume` |
 | Agent has `paused: true` | Paused by hand, too many failures that day, or processes of a run that could not be ended for certain | Check `reason`. For a stuck process, restart the container. Then run `agent.resume` |
 | `policy_blocked` | The schedule is over the current limits | Change the schedule or raise `limits` |
-| `container_unavailable` | The container is not running | Run `docker start`; wake-ups then continue on their own. Events that arrived meanwhile are kept and delivered within 5 minutes. None of this uses up the daily limit |
+| `container_unavailable` | The container is not running | Run `docker start`; wake-ups then continue on their own. Events that arrived meanwhile are kept, and schedules with `catchup: latest` are repeated, both within 5 minutes. Without `catchup`, that time is lost. None of this uses up the daily limit |
 | `start_failed` | The agent's `command` or `workdir` is wrong, so nothing was started | Correct it in `agents.yaml` and run `config.reload`, then `schedule.resume`. Events are kept |
 | `STORE_FAILED` | The database cannot be written, often because the disk is full | Free some space. A schedule file is applied again on its own. For a command, the message says whether it took effect; repeat it if nothing was changed |
 | `skipped: overlap` | The previous run has not finished | Use a longer interval |

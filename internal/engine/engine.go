@@ -2,6 +2,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -35,6 +36,7 @@ const (
 	eventRetryMin = 10 * time.Second // after the container was not there to take an event
 	eventRetryMax = 5 * time.Minute
 	startRetryMax = time.Minute
+	keepRemoved   = 100 // schedules taken out of the file whose state is remembered
 )
 
 type Outcome struct {
@@ -72,7 +74,7 @@ type agent struct {
 	next      map[string]time.Time
 	running   map[string]*store.Run // queued or running, by schedule
 	pending   map[string]bool
-	retry     map[string]retry      // events waiting for the container to come back
+	retry     map[string]retry      // schedules waiting for the container to come back
 	last      map[string]*store.Run // last finished run, kept here so status updates never scan history
 	paused    bool
 	reason    string
@@ -264,7 +266,7 @@ func (e *Engine) repolicy(a *agent) {
 // unblock lets a schedule go on. What it missed on purpose is not replayed;
 // everything due after now is still to come.
 func unblock(s *spec.Schedule, st *store.SchedState, now time.Time) {
-	st.Blocked = false
+	st.Blocked, st.Missed = false, 0
 	if !s.At.After(now) { // also true when there is no `at`
 		st.Cursor = max(st.Cursor, now.UnixMilli())
 	}
@@ -348,14 +350,21 @@ func (e *Engine) apply(a *agent, b []byte, now time.Time) []spec.Issue {
 			*st = *old
 		}
 		sts[s.ID] = st
+		st.Removed = 0
+		// Compare with the schedule in force, not with what was stored: a new default
+		// time zone changes the stored form of a schedule nobody edited.
+		if cur := a.active.Get(s.ID); cur != nil {
+			st.Timing, st.Content = cur.TimingKey(), cur.ContentHash()
+		}
 		if st.Timing != s.TimingKey() {
 			floor := now
 			if !s.At.IsZero() {
 				floor = now.Add(-spec.AtGrace)
 			}
 			st.Timing, st.Anchor, st.Cursor, st.Blocked = s.TimingKey(), now.Truncate(time.Second).UnixMilli(), floor.UnixMilli(), false
+			st.Missed = 0
 		} else if s.Enabled && !st.Enabled {
-			st.Cursor = max(st.Cursor, now.UnixMilli())
+			st.Cursor, st.Missed = max(st.Cursor, now.UnixMilli()), 0
 		}
 		if h := s.ContentHash(); h != st.Content {
 			st.Content, st.Fails, st.Tripped = h, 0, false
@@ -366,12 +375,13 @@ func (e *Engine) apply(a *agent, b []byte, now time.Time) []spec.Issue {
 		for _, s := range a.active.Schedules {
 			if f.Get(s.ID) == nil { // keep the state: a human pause must survive delete and re-create
 				st := *a.states[s.ID]
-				st.Enabled = false
+				st.Enabled, st.Missed, st.Removed = false, 0, now.UnixMilli()
 				sts[s.ID] = &st
 			}
 		}
 	}
-	if err := e.db.Apply(a.cfg.ID, sha, b, now, sts); !changed(err) { // if a power cut undoes it, the file is still there
+	drop := a.forget(f, sts)
+	if err := e.db.Apply(a.cfg.ID, sha, b, now, sts, drop); !changed(err) { // if a power cut undoes it, the file is still there
 		log.Printf("agent=%s store: %v", a.cfg.ID, err)
 		a.issues, a.refused = []spec.Issue{{Code: "STORE_FAILED", Message: "could not store the new version; trying again"}}, true
 		return a.issues
@@ -383,6 +393,12 @@ func (e *Engine) apply(a *agent, b []byte, now time.Time) []spec.Issue {
 			*a.states[id] = *st
 		}
 	}
+	for _, id := range drop {
+		delete(a.states, id)
+		delete(a.pending, id)
+		delete(a.retry, id)
+		delete(a.last, id)
+	}
 	a.active, a.activeRaw, a.activeSHA = f, b, sha
 	for _, s := range f.Schedules {
 		if s.On != "" {
@@ -392,6 +408,31 @@ func (e *Engine) apply(a *agent, b []byte, now time.Time) []spec.Issue {
 	e.repolicy(a)
 	log.Printf("agent=%s applied %s (%d schedules)", a.cfg.ID, sha[:12], len(f.Schedules))
 	return nil
+}
+
+// forget picks the schedules whose state goes, so that an agent that keeps inventing
+// new IDs cannot fill the database. The ones removed last are remembered, in case
+// they come back, and so is everything that is paused or still has a run.
+func (a *agent) forget(f *spec.File, sts map[string]*store.SchedState) []string {
+	at := map[string]int64{}
+	var ids []string
+	for _, m := range []map[string]*store.SchedState{a.states, sts} {
+		for id, st := range m {
+			if _, ok := at[id]; !ok && f.Get(id) == nil && st.Paused == "" && a.running[id] == nil && !a.resave[id] {
+				ids = append(ids, id)
+			}
+			at[id] = st.Removed
+		}
+	}
+	if len(ids) <= keepRemoved {
+		return nil
+	}
+	slices.SortFunc(ids, func(x, y string) int { return cmp.Or(cmp.Compare(at[y], at[x]), cmp.Compare(x, y)) })
+	drop := ids[keepRemoved:]
+	for _, id := range drop {
+		delete(sts, id)
+	}
+	return drop
 }
 
 // ---- triggers ---------------------------------------------------------------
@@ -407,7 +448,7 @@ func (e *Engine) state(a *agent, s *spec.Schedule) string {
 		return "tripped"
 	case len(a.policy[s.ID]) > 0:
 		return "policy_blocked"
-	case !s.At.IsZero() && st.Cursor >= s.At.UnixMilli():
+	case !s.At.IsZero() && st.Cursor >= s.At.UnixMilli() && st.Missed == 0:
 		return "completed"
 	}
 	return "active"
@@ -478,6 +519,9 @@ func (e *Engine) fire(a *agent, s *spec.Schedule, now time.Time) {
 		a.next[s.ID] = nx
 	}
 	if nx.IsZero() || nx.After(now) {
+		if st.Missed != 0 {
+			e.catchUp(a, s, st, now)
+		}
 		return
 	}
 	slot, n := s.LatestDue(time.UnixMilli(st.Cursor), now, anchor)
@@ -500,7 +544,7 @@ func (e *Engine) fire(a *agent, s *spec.Schedule, now time.Time) {
 		log.Printf("agent=%s schedule=%s store: %v", a.cfg.ID, s.ID, err)
 		return
 	}
-	st.Cursor = slot.UnixMilli()
+	st.Cursor, st.Missed = slot.UnixMilli(), 0 // only the latest slot is caught up
 	e.db.SaveSched(a.cfg.ID, s.ID, st)
 	delete(a.next, s.ID)
 	a.dirty = true
@@ -509,16 +553,43 @@ func (e *Engine) fire(a *agent, s *spec.Schedule, now time.Time) {
 	}
 }
 
+// catchUp repeats a slot that found no running container, at a slowing pace, until
+// the agent was reached or the slot is too old.
+func (e *Engine) catchUp(a *agent, s *spec.Schedule, st *store.SchedState, now time.Time) {
+	slot := time.UnixMilli(st.Missed)
+	ok := s.Catchup == "latest" && now.Sub(slot) <= s.CatchupWindow.D()
+	if ok && (a.running[s.ID] != nil || now.Before(a.retry[s.ID].after)) {
+		return
+	}
+	if ok {
+		r := e.newRun(a, s, slot, "catchup", "", now)
+		r.RunID += "-r" + rnd()
+		r.Detail = "the container was not running at the time"
+		if e.wokenToday(a, now) >= a.cfg.Limits.MaxRunsPerDay {
+			r.Status, r.Reason = "skipped", "daily_limit"
+		}
+		if _, err := e.db.Insert(r); err != nil {
+			log.Printf("agent=%s schedule=%s store: %v", a.cfg.ID, s.ID, err)
+			return
+		}
+		if r.Status == "queued" {
+			e.enqueue(a, r)
+		}
+	}
+	st.Missed, a.dirty = 0, true
+	e.db.SaveSched(a.cfg.ID, s.ID, st)
+}
+
 func (e *Engine) fireEvent(a *agent, s *spec.Schedule, st *store.SchedState, now time.Time) {
 	if a.running[s.ID] != nil || now.UnixMilli()-st.LastEvt < a.cfg.Limits.MinEventGap.D().Milliseconds() || now.Before(a.retry[s.ID].after) {
 		return // stays pending and is merged into the next run
 	}
-	evs, oldest, newest, err := e.db.Pending(a.cfg.ID, s.ID, s.On)
+	n, oldest, newest, err := e.db.Waiting(a.cfg.ID, s.ID, s.On)
 	if err != nil {
 		log.Printf("agent=%s schedule=%s store: %v", a.cfg.ID, s.ID, err)
 		return
 	}
-	if len(evs) == 0 {
+	if n == 0 {
 		delete(a.pending, s.ID)
 		return
 	}
@@ -529,23 +600,21 @@ func (e *Engine) fireEvent(a *agent, s *spec.Schedule, st *store.SchedState, now
 	if e.wokenToday(a, now) >= a.cfg.Limits.MaxRunsPerDay {
 		return // keep events until the next day
 	}
-	size, take := 0, 0
-	for _, v := range evs {
-		if size += len(v.Payload); take > 0 && size > eventBytes {
-			break
-		}
-		take++
+	evs, err := e.db.Pending(a.cfg.ID, s.ID, s.On, eventBytes)
+	if err != nil {
+		log.Printf("agent=%s schedule=%s store: %v", a.cfg.ID, s.ID, err)
+		return
 	}
-	b, _ := json.Marshal(evs[:take])
-	r := e.newRun(a, s, now, "event", "\n\n--- events ("+fmt.Sprint(take)+") ---\n"+string(b), now)
+	b, _ := json.Marshal(evs)
+	r := e.newRun(a, s, now, "event", "\n\n--- events ("+fmt.Sprint(len(evs))+") ---\n"+string(b), now)
 	r.RunID += "-e" + rnd()
-	if err := e.db.InsertWithEvents(r, evs[:take]); err != nil {
+	if err := e.db.InsertWithEvents(r, evs); err != nil {
 		log.Printf("agent=%s schedule=%s store: %v", a.cfg.ID, s.ID, err)
 		return // the events are still pending
 	}
 	st.LastEvt = now.UnixMilli()
 	e.db.SaveSched(a.cfg.ID, s.ID, st)
-	a.pending[s.ID] = take < len(evs)
+	a.pending[s.ID] = len(evs) < n
 	e.enqueue(a, r)
 }
 
@@ -579,6 +648,9 @@ func (e *Engine) wokenToday(a *agent, now time.Time) int {
 // held tells why a run that has not reached the agent yet must not go on, or "".
 // Things may have changed since it was queued or while its guard was running.
 func (e *Engine) held(a *agent, r *store.Run) string {
+	if r.Cancel {
+		return byRequest
+	}
 	if a.paused {
 		return "paused"
 	}
@@ -608,6 +680,16 @@ func (e *Engine) held(a *agent, r *store.Run) string {
 	return ""
 }
 
+const byRequest = "by_request"
+
+// holdStatus is the status of a run that ends for a reason given by held.
+func holdStatus(why string) string {
+	if why == byRequest {
+		return "cancelled"
+	}
+	return "skipped"
+}
+
 func (e *Engine) dispatch(now time.Time) {
 	if len(e.queue) == 0 {
 		return
@@ -631,7 +713,7 @@ func (e *Engine) dispatch(now time.Time) {
 		key, why := r.Agent+"/"+r.Lane, e.held(a, r)
 		switch {
 		case why != "":
-			e.finish(a, r, "skipped", why, false)
+			e.finish(a, r, holdStatus(why), why, false)
 		case r.Trigger != "event" && now.UnixMilli()-r.Created > a.cfg.Limits.QueueTimeout.D().Milliseconds():
 			e.finish(a, r, "skipped", "queue_timeout", false)
 		case now.UnixMilli() < r.NotBefore:
@@ -696,7 +778,13 @@ func (e *Engine) execute(a *agent, cfg AgentCfg, r *store.Run) {
 		r.Phase = "guard"
 		e.mu.Unlock()
 		o := e.ex.Do(e.ctx, cfg, r, s.Guard.Command, "", e.Now().Add(s.Guard.Timeout.D()), e.setter(a, r))
+		e.mu.Lock()
+		cancel := r.Cancel
+		e.mu.Unlock()
 		switch {
+		case cancel && o.Kind != "shutdown" && o.Kind != "unkillable": // however the guard ended
+			e.done(a, r, "cancelled", byRequest, false)
+			return
 		case o.Kind == "exited" && o.Exit == 0:
 			g := o.Stdout
 			if len(g) > guardInputMax {
@@ -726,7 +814,7 @@ func (e *Engine) execute(a *agent, cfg AgentCfg, r *store.Run) {
 		why = "daily_limit"
 	}
 	if why != "" {
-		e.end(a, r, "skipped", why, false)
+		e.end(a, r, holdStatus(why), why, false)
 		e.mu.Unlock()
 		return
 	}
@@ -788,6 +876,9 @@ func (e *Engine) settle(a *agent, r *store.Run, o Outcome, prefix string) {
 	if o.Kind != "exited" || o.Exit != 0 && o.Exit != exitNoOp {
 		r.Detail = firstOf(o.Detail, o.Stderr, r.Detail)
 	}
+	if r.Cancel && (o.Kind == "never_started" || o.Kind == "unavailable" || o.Kind == "start_failed") {
+		o.Kind, r.Woke, r.WokeAt = "cancelled", false, 0 // do not try again what a person stopped
+	}
 	e.mu.Unlock()
 	switch o.Kind {
 	case "shutdown": // the run goes on; the next scheduler picks it up
@@ -805,7 +896,7 @@ func (e *Engine) settle(a *agent, r *store.Run, o Outcome, prefix string) {
 	case "timeout":
 		e.done(a, r, "timeout", prefix+"deadline", true)
 	case "cancelled":
-		e.done(a, r, "cancelled", "by_request", false)
+		e.done(a, r, "cancelled", byRequest, false)
 	case "unavailable": // not the agent's fault: keep it out of the breakers and the daily limit
 		e.mu.Lock()
 		r.Woke, r.WokeAt = false, 0
@@ -866,6 +957,10 @@ func (e *Engine) commit(a *agent, r *store.Run) error {
 	// An event that never reached the agent stays pending. A guard that said no,
 	// or a person who cancelled, has dealt with it.
 	release := r.Trigger == "event" && !r.Woke && r.Reason != "guard_false" && r.Status != "cancelled"
+	timed := r.Trigger == "schedule" || r.Trigger == "catchup"
+	var was spec.Schedule // as it was when the run was created
+	json.Unmarshal([]byte(r.Snapshot), &was)
+	cur := a.active.Get(r.Schedule)
 	var next *store.SchedState
 	st := a.states[r.Schedule]
 	if st != nil {
@@ -881,12 +976,16 @@ func (e *Engine) commit(a *agent, r *store.Run) error {
 			next.Paused = "blocked"
 		case r.CountsFail:
 			// A run started from an older version must not trip the edited one.
-			var s spec.Schedule
-			json.Unmarshal([]byte(r.Snapshot), &s)
-			if s.ContentHash() == st.Content {
+			if cur != nil && was.ContentHash() == cur.ContentHash() {
 				if next.Fails++; next.Fails >= a.cfg.Limits.MaxConsecutiveFailures {
 					next.Tripped = true
 				}
+			}
+		}
+		if timed {
+			next.Missed = 0
+			if !r.Woke && (r.Reason == "container_unavailable" || r.Status == "interrupted") && cur != nil && cur.Catchup == "latest" && cur.TimingKey() == was.TimingKey() {
+				next.Missed = r.ScheduledFor
 			}
 		}
 	}
@@ -906,12 +1005,12 @@ func (e *Engine) commit(a *agent, r *store.Run) error {
 	if release {
 		a.pending[r.Schedule] = true
 	}
-	if release && r.Status != "skipped" {
+	if release && r.Status != "skipped" || timed && next != nil && next.Missed != 0 {
 		t := a.retry[r.Schedule]
 		t.after = e.Now().Add(min(eventRetryMin<<min(t.n, 10), eventRetryMax))
 		t.n++
 		a.retry[r.Schedule] = t
-	} else if r.Woke {
+	} else if r.Woke || timed {
 		delete(a.retry, r.Schedule)
 	}
 	a.dirty = true

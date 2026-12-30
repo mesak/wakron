@@ -197,11 +197,12 @@ COPY --from=ghcr.io/mesak/wakron /schedule-bin /schedule-bin
 
 - 不要把 `docker.sock` 或 `wakron.sock` 掛進 Agent 容器，否則 Agent 等於能控制主機。只有排程器自己的容器需要 `docker.sock`。
 - `max_runs_per_day` 只限制喚醒次數，不是費用上限；費用要在模型供應商那邊設定。
+- `guard` 指令由 Agent 自己寫。判定沒事的 `guard` 不計次數，但它執行時仍可能呼叫模型，每次最長 5 分鐘。
 - Agent 能寫滿 `schedule/` 與 `runs/` 所在的硬碟，正式使用請放在有配額的檔案系統。
 
 ## 已知限制
 
-單機執行；沒有自動重試。通知、網頁介面與任務內容不屬於本專案，由 Agent 或外部程式負責。超過 9 小時的單次執行、Docker 重啟與主機重開機尚未驗證。
+單機執行；任務失敗不會自動重試。時間到時容器沒在執行，設了 `catchup: latest` 就會補跑。通知、網頁介面與任務內容不屬於本專案，由 Agent 或外部程式負責。超過 9 小時的單次執行、Docker 重啟與主機重開機尚未驗證。
 
 ## 測試
 

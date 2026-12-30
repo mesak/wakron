@@ -23,11 +23,12 @@ CREATE TABLE IF NOT EXISTS schedules(agent TEXT, id TEXT, data TEXT, PRIMARY KEY
 CREATE TABLE IF NOT EXISTS runs(
   run_id TEXT PRIMARY KEY, agent TEXT, schedule TEXT, scheduled_for INTEGER, trigger TEXT, lane TEXT,
   status TEXT, reason TEXT, phase TEXT, exec_id TEXT, dir TEXT, created INTEGER, started INTEGER, ended INTEGER,
-  deadline INTEGER, exit_code INTEGER, woke INTEGER, counts_failure INTEGER, input TEXT, snapshot TEXT, output TEXT, detail TEXT, woke_at INTEGER DEFAULT 0);
+  deadline INTEGER, exit_code INTEGER, woke INTEGER, counts_failure INTEGER, input TEXT, snapshot TEXT, output TEXT, detail TEXT, woke_at INTEGER DEFAULT 0, cancel INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS runs_agent ON runs(agent, created);
 CREATE INDEX IF NOT EXISTS runs_open ON runs(status) WHERE status IN ('queued','running');
 CREATE TABLE IF NOT EXISTS events(agent TEXT, schedule TEXT, event_id TEXT, name TEXT, payload TEXT, received INTEGER, run_id TEXT DEFAULT '', PRIMARY KEY(agent, schedule, event_id));
 CREATE INDEX IF NOT EXISTS events_pending ON events(agent, schedule) WHERE run_id='';
+CREATE INDEX IF NOT EXISTS events_waiting ON events(agent, schedule, name, received, event_id) WHERE run_id='';
 `
 
 type DB struct {
@@ -124,7 +125,7 @@ func Open(path string) (*DB, error) {
 	return &DB{DB: d, path: path}, err
 }
 
-// migrate adds woke_at to databases created before it existed.
+// migrate adds columns to databases created before they existed.
 func migrate(d *sql.DB) error {
 	tx, err := d.Begin()
 	if err != nil {
@@ -140,6 +141,14 @@ func migrate(d *sql.DB) error {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE runs SET woke_at=started WHERE woke=1`); err != nil {
+			return err
+		}
+	}
+	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('runs') WHERE name='cancel'`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, err := tx.Exec(`ALTER TABLE runs ADD COLUMN cancel INTEGER DEFAULT 0`); err != nil {
 			return err
 		}
 	}
@@ -174,6 +183,7 @@ type Run struct {
 	Output       string `json:"output,omitempty"`
 	Detail       string `json:"detail,omitempty"`
 	Stalled      bool   `json:"stalled,omitempty"`
+	Cancel       bool   `json:"cancel_requested,omitempty"` // a person asked to stop it
 
 	// Only in memory.
 	Stored    bool  `json:"-"` // the outcome is in the database, so its files may go
@@ -181,10 +191,10 @@ type Run struct {
 	NotBefore int64 `json:"-"`
 }
 
-const cols = `run_id,agent,schedule,scheduled_for,trigger,lane,status,reason,phase,exec_id,dir,created,started,ended,deadline,exit_code,woke,counts_failure,input,snapshot,output,detail,woke_at`
+const cols = `run_id,agent,schedule,scheduled_for,trigger,lane,status,reason,phase,exec_id,dir,created,started,ended,deadline,exit_code,woke,counts_failure,input,snapshot,output,detail,woke_at,cancel`
 
 func (r *Run) args() []any {
-	return []any{r.RunID, r.Agent, r.Schedule, r.ScheduledFor, r.Trigger, r.Lane, r.Status, r.Reason, r.Phase, r.ExecID, r.Dir, r.Created, r.Started, r.Ended, r.Deadline, r.ExitCode, r.Woke, r.CountsFail, r.Input, r.Snapshot, r.Output, r.Detail, r.WokeAt}
+	return []any{r.RunID, r.Agent, r.Schedule, r.ScheduledFor, r.Trigger, r.Lane, r.Status, r.Reason, r.Phase, r.ExecID, r.Dir, r.Created, r.Started, r.Ended, r.Deadline, r.ExitCode, r.Woke, r.CountsFail, r.Input, r.Snapshot, r.Output, r.Detail, r.WokeAt, r.Cancel}
 }
 
 // Insert reports false when this run already exists: the slot was handled before.
@@ -194,7 +204,7 @@ type execer interface {
 	Exec(string, ...any) (sql.Result, error)
 }
 
-const values = `(` + cols + `) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+const values = `(` + cols + `) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 
 func insert(d execer, r *Run) (bool, error) {
 	x, err := d.Exec(`INSERT OR IGNORE INTO runs`+values, r.args()...)
@@ -320,7 +330,7 @@ func (d *DB) Runs(where string, args ...any) ([]*Run, error) {
 	out := []*Run{}
 	for rows.Next() {
 		r := &Run{}
-		if err := rows.Scan(&r.RunID, &r.Agent, &r.Schedule, &r.ScheduledFor, &r.Trigger, &r.Lane, &r.Status, &r.Reason, &r.Phase, &r.ExecID, &r.Dir, &r.Created, &r.Started, &r.Ended, &r.Deadline, &r.ExitCode, &r.Woke, &r.CountsFail, &r.Input, &r.Snapshot, &r.Output, &r.Detail, &r.WokeAt); err != nil {
+		if err := rows.Scan(&r.RunID, &r.Agent, &r.Schedule, &r.ScheduledFor, &r.Trigger, &r.Lane, &r.Status, &r.Reason, &r.Phase, &r.ExecID, &r.Dir, &r.Created, &r.Started, &r.Ended, &r.Deadline, &r.ExitCode, &r.Woke, &r.CountsFail, &r.Input, &r.Snapshot, &r.Output, &r.Detail, &r.WokeAt, &r.Cancel); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -342,14 +352,22 @@ type Version struct {
 }
 
 // Apply makes a version the active one, together with the schedule states that
-// belong to it, or changes nothing.
-func (d *DB) Apply(agent, sha string, data []byte, at time.Time, sts map[string]*SchedState) error {
+// belong to it, or changes nothing. drop lists schedules to forget altogether.
+func (d *DB) Apply(agent, sha string, data []byte, at time.Time, sts map[string]*SchedState, drop []string) error {
 	return d.durably(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`INSERT INTO versions(agent,sha,yaml,at) VALUES(?,?,?,?)`, agent, sha, data, at.UnixMilli()); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM versions WHERE agent=? AND id NOT IN (SELECT id FROM versions WHERE agent=? ORDER BY id DESC LIMIT 50)`, agent, agent); err != nil {
 			return err
+		}
+		for _, id := range drop {
+			if _, err := tx.Exec(`DELETE FROM schedules WHERE agent=? AND id=?`, agent, id); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`DELETE FROM events WHERE agent=? AND schedule=? AND run_id=''`, agent, id); err != nil {
+				return err
+			}
 		}
 		return saveScheds(tx, agent, sts)
 	})
@@ -383,7 +401,9 @@ type SchedState struct {
 	Paused  string `json:"paused"` // reason, empty when running
 	Enabled bool   `json:"enabled"`
 	LastEvt int64  `json:"last_event_run"`
-	Blocked bool   `json:"blocked"` // slots are being missed on purpose; do not replay them
+	Blocked bool   `json:"blocked"`           // slots are being missed on purpose; do not replay them
+	Missed  int64  `json:"missed,omitempty"`  // slot that found no running container and is to be caught up
+	Removed int64  `json:"removed,omitempty"` // when it was taken out of the file
 }
 
 func (d *DB) SchedStates(agent string) (map[string]*SchedState, error) {
@@ -434,24 +454,30 @@ func saveScheds(d execer, agent string, sts map[string]*SchedState) error {
 
 type Event struct{ ID, Name, Payload string }
 
-// Pending lists what waits for a schedule under the event name it listens to now.
-func (d *DB) Pending(agent, sched, name string) (evs []Event, oldest, newest int64, err error) {
-	rows, err := d.Query(`SELECT event_id,name,payload,received FROM events WHERE agent=? AND schedule=? AND name=? AND run_id='' ORDER BY received,event_id`, agent, sched, name)
+// Waiting tells how many events wait for a schedule under the event name it listens
+// to now, and since when. It reads no payload, so it is cheap to ask again and again.
+func (d *DB) Waiting(agent, sched, name string) (n int, oldest, newest int64, err error) {
+	err = d.QueryRow(`SELECT count(*),coalesce(min(received),0),coalesce(max(received),0) FROM events WHERE agent=? AND schedule=? AND name=? AND run_id=''`, agent, sched, name).Scan(&n, &oldest, &newest)
+	return
+}
+
+// Pending returns the oldest of these events: as many as fit in max bytes of
+// payload, but at least one.
+func (d *DB) Pending(agent, sched, name string, max int) (evs []Event, err error) {
+	rows, err := d.Query(`SELECT event_id,name,payload FROM events WHERE agent=? AND schedule=? AND name=? AND run_id='' ORDER BY received,event_id`, agent, sched, name)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, err
 	}
 	defer rows.Close()
-	for rows.Next() {
+	for size := 0; rows.Next(); {
 		var e Event
-		var at int64
-		if err := rows.Scan(&e.ID, &e.Name, &e.Payload, &at); err != nil {
-			return nil, 0, 0, err
+		if err := rows.Scan(&e.ID, &e.Name, &e.Payload); err != nil {
+			return nil, err
 		}
-		if oldest == 0 {
-			oldest = at
+		if size += len(e.Payload); len(evs) > 0 && size > max {
+			break
 		}
-		newest = at
 		evs = append(evs, e)
 	}
-	return evs, oldest, newest, rows.Err()
+	return evs, rows.Err()
 }

@@ -58,6 +58,16 @@
 
 每 5 分鐘巡檢一次就是每天 288 次，遠超過 `max_runs_per_day` 預設的 48。請調高上限，或使用 `guard`：檢查後沒事就不計次數。
 
+`min_interval` 只管每筆重複排程自己的間隔，不會拉開一次性排程（`at`），也不會拉開同時到期的不同排程；這些只受 `max_runs_per_day` 限制。
+
+停機後仍要補跑的排程，請設 `catchup: latest`：
+
+```yaml
+schedule: {cron: "0 8 * * *", catchup: latest, catchup_window: 6h}
+```
+
+排程器或容器恢復時，若還在 `catchup_window` 內（預設 1 小時）就補跑一次，只補最近錯過的那次。`wakron init` 建立的每日任務已設好。暫停期間錯過的，或 Agent 已經啟動過的，都不補跑。
+
 ## 3. 指令
 
 完整清單在 [README](../README.zh-TW.md#指令)。補充幾點：
@@ -79,7 +89,7 @@
 | `paused` 且原因是 blocked | Agent 回報需要人處理 | 處理後 `schedule.resume` |
 | Agent `paused: true` | 人工暫停、當日失敗過多，或無法確認已結束的程序 | 看 `reason`；程序清不掉就重啟容器，再 `agent.resume` |
 | `policy_blocked` | 超過目前上限 | 改排程或放寬 `limits` |
-| `container_unavailable` | 容器沒在執行 | 執行 `docker start`，之後會自動繼續。停機期間收到的事件會保留，恢復後 5 分鐘內送達；都不計入每日上限 |
+| `container_unavailable` | 容器沒在執行 | 執行 `docker start`，之後會自動繼續。停機期間收到的事件會保留，設了 `catchup: latest` 的排程會補跑，都在恢復後 5 分鐘內進行；沒設 `catchup` 的那次就錯過了；都不計入每日上限 |
 | `start_failed` | Agent 的 `command` 或 `workdir` 寫錯，指令沒有啟動 | 修正 `agents.yaml` 並執行 `config.reload`，再 `schedule.resume`。事件會保留 |
 | `STORE_FAILED` | 資料庫寫不進去，常見原因是硬碟滿了 | 清出空間。排程檔會自動重新套用；指令的錯誤訊息會說明是否已生效；沒有生效就再執行一次 |
 | `skipped: overlap` | 上一輪還沒跑完 | 拉長間隔 |

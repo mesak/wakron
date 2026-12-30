@@ -422,6 +422,59 @@ func TestEventDuringOutage(t *testing.T) {
 	}
 }
 
+// A daily job whose container is down at that moment is made up for, once.
+func TestCatchUpAfterOutage(t *testing.T) {
+	e := setup(t, nil, "alice")
+	exec.Command("docker", "stop", "-t", "0", e.ctr("alice")).Run()
+	at := in(2 * time.Second)
+	e.write("alice", job("report", at+", catchup: latest", "echo x >> /tmp/report"), job("plain", at, "echo x >> /tmp/plain"))
+	e.until(8*time.Second, "outage recorded", func() bool {
+		return len(e.runs("alice", "report", "failure")) > 0 && len(e.runs("alice", "plain", "failure")) > 0
+	})
+	e.kill(syscall.SIGKILL)
+	exec.Command("docker", "start", e.ctr("alice")).Run()
+	e.start()
+	e.until(25*time.Second, "caught up", func() bool { return len(e.runs("alice", "report", "success")) > 0 })
+	time.Sleep(12 * time.Second) // longer than the pause before the first retry
+	if got := e.sh("alice", "cat /tmp/report; ls /tmp/plain"); strings.Count(got, "x") != 1 || !strings.Contains(got, "No such file") {
+		t.Errorf("ran: %q", got)
+	}
+}
+
+// Cancelled after the guard has ended, but before the scheduler has noticed.
+func TestCancelRightAfterTheGuard(t *testing.T) {
+	e := setup(t, nil, "alice")
+	for try := range 8 {
+		id := fmt.Sprintf("job%d", try)
+		old, _ := filepath.Glob(filepath.Join(e.dir, "agents", "alice", "runs", "*", "result.json"))
+		e.write("alice", job(id, in(now), "touch /tmp/"+id, `guard: {command: ["sleep", "3"]}`))
+		for end := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			if f, _ := filepath.Glob(filepath.Join(e.dir, "agents", "alice", "runs", "*", "result.json")); len(f) > len(old) {
+				break
+			} else if time.Now().After(end) {
+				t.Fatal("the guard did not end")
+			}
+		}
+		rs := e.runs("alice", id, "running")
+		if len(rs) != 1 || rs[0].Woke {
+			continue // the scheduler was faster
+		}
+		if code := e.call("run.cancel", engine.Params{Agent: "alice", RunID: rs[0].RunID}, nil); code != "" {
+			t.Fatal(code)
+		}
+		e.until(5*time.Second, "over", func() bool { return e.open() == 0 })
+		r := e.runs("alice", id, "")[0]
+		if r.Woke && r.Status == "cancelled" {
+			continue // it had just been started, and was stopped
+		}
+		if r.Status != "cancelled" || e.sh("alice", "ls /tmp/"+id) == "/tmp/"+id {
+			t.Errorf("status %s, and the agent ran", r.Status)
+		}
+		return
+	}
+	t.Error("never hit the moment")
+}
+
 // `docker pause` for longer than the timeout: the run ends after the thaw and
 // the agent keeps working.
 func TestPausedPastDeadline(t *testing.T) {

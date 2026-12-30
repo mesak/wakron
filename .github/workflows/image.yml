@@ -1,10 +1,12 @@
 name: image
 
-# Pushing a version tag tests, builds and publishes. A manual run never publishes,
-# whatever it is started from.
+# Every push to main and every pull request is tested. Only pushing a version tag
+# publishes; a manual run never does, whatever it is started from.
 on:
   push:
+    branches: [main]
     tags: ["v*.*.*"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -23,9 +25,9 @@ jobs:
       - run: ./build.sh && go test -tags e2e -count=1 -parallel 4 -skip TestSoak ./test/e2e
       - run: test/run-image.sh
       - run: deploy/package.sh "${GITHUB_REF_NAME#v}"
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
       - run: deploy/package.sh
-        if: github.event_name != 'push'
+        if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) }}
       - run: SKIP_BUILD=1 test/run-install.sh && SKIP_BUILD=1 test/run-packages.sh && SKIP_BUILD=1 test/run-init.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -35,7 +37,7 @@ jobs:
 
   release:
     needs: [test, image]
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -52,6 +54,7 @@ jobs:
 
   image:
     needs: test
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -61,7 +64,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -75,6 +78,6 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name == 'push' }}
+          push: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

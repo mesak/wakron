@@ -4,7 +4,7 @@ English | [繁體中文](README.zh-TW.md)
 
 [![Tests](https://img.shields.io/github/actions/workflow/status/mesak/wakron/image.yml?branch=main&label=tests)](https://github.com/mesak/wakron/actions/workflows/image.yml) [![Release](https://img.shields.io/github/v/release/mesak/wakron)](https://github.com/mesak/wakron/releases/latest) [![License: MIT](https://img.shields.io/github/license/mesak/wakron)](LICENSE) [![Go](https://img.shields.io/github/go-mod/go-version/mesak/wakron)](go.mod)
 
-**A scheduler for AI agents that runs outside their containers.** Agents edit their own YAML to decide when to wake up. You keep the limits and the off switch where they cannot reach them.
+**A scheduler for AI agents that runs outside their containers.** The agent decides when to wake up. You set the limits where it cannot change them.
 
 https://github.com/user-attachments/assets/9b3bec01-220a-442b-a51b-711e5a82d880
 
@@ -98,6 +98,14 @@ What you get:
 - **No model call when there is nothing to do.** A small `guard` script can check first.
 - **Restarts are safe.** Running tasks continue while the scheduler restarts, and are not run twice.
 - **Missed jobs can catch up** after the scheduler or the container was down.
+- **It is light.** One small Go program keeps running, and used less than 20 MB of memory with two agents. The program does the waiting, not the model.
+
+## Tested so far
+
+On a home server in December 2026:
+
+- A test job every 5 minutes for 5 days: 1526 runs, none missed or repeated, at most 0.2 seconds late.
+- A real Claude Code job that waits for its usage limit to reset: a `guard` checks every 5 minutes. In the first 20 hours it woke the agent 5 times, all successful, and skipped 241 checks without calling the model.
 
 Wakron does not deliver results. The agent sends them with its own tools, or your program reads them with `wakron runs.list`.
 
@@ -110,7 +118,7 @@ Wakron does not deliver results. The agent sends them with its own tools, or you
 
 ## Known limits
 
-Wakron runs on a single host and does not retry failed runs. If the container was not running at the scheduled time, `catchup: latest` makes up for it. Notifications, a web interface and the content of tasks are out of scope; the agent or other programs handle them. Runs longer than 9 hours, Docker restarts and host reboots have not been verified yet.
+Wakron runs on a single host, wakes only agents in Docker containers, and does not retry failed runs. If the container was not running at the scheduled time, `catchup: latest` makes up for it. Notifications, a web interface and the content of tasks are out of scope; the agent or other programs handle them. Runs longer than 9 hours, Docker restarts and host reboots have not been verified yet.
 
 ## Tests
 
@@ -135,6 +143,10 @@ The container tests only create and delete containers whose names start with `wr
 | `internal/docker` | Docker Engine API (exec features only) |
 | `internal/api` | Unix socket |
 | `cmd/wakron-exec` | Supervises each run inside the container |
+
+## Inspiration
+
+Wakron was inspired by Muse, Meta's personal AI assistant: the agent plans its own wake-ups, and a program outside it does the waiting. Wakron is an independent project and is not affiliated with Meta.
 
 ## License
 

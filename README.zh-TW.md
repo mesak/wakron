@@ -4,7 +4,7 @@
 
 [![Tests](https://img.shields.io/github/actions/workflow/status/mesak/wakron/image.yml?branch=main&label=tests)](https://github.com/mesak/wakron/actions/workflows/image.yml) [![Release](https://img.shields.io/github/v/release/mesak/wakron)](https://github.com/mesak/wakron/releases/latest) [![License: MIT](https://img.shields.io/github/license/mesak/wakron)](LICENSE) [![Go](https://img.shields.io/github/go-mod/go-version/mesak/wakron)](go.mod)
 
-**在容器外執行的 AI Agent 排程器。** Agent 改自己的 YAML 決定何時醒來；上限和開關放在它碰不到的地方，由你掌握。
+**在容器外執行的 AI Agent 排程器。** Agent 自己決定何時醒來，你在它改不到的地方設上限。
 
 https://github.com/user-attachments/assets/9b3bec01-220a-442b-a51b-711e5a82d880
 
@@ -98,6 +98,14 @@ wakron init
 - **沒事就不呼叫模型。** 可以先用一個小小的 `guard` 腳本檢查。
 - **重啟很安全。** 排程器重啟時，執行中的任務會繼續，也不會重複執行。
 - **錯過的任務可以補跑**，排程器或容器停機都適用。
+- **很輕。** 常駐的只有一個小小的 Go 程式，管理兩個 Agent 時用不到 20 MB 記憶體。等待的是程式，不是模型。
+
+## 目前的實測
+
+2026 年 12 月在一台家用主機上：
+
+- 每 5 分鐘一次的測試任務連跑 5 天：執行 1526 次，沒有遺漏或重複，最慢晚 0.2 秒。
+- 真實的 Claude Code 任務，等用量額度重置後才執行：`guard` 每 5 分鐘檢查一次。前 20 小時叫醒 Agent 5 次，全部成功；另外 241 次檢查後跳過，沒有呼叫模型。
 
 Wakron 不負責送出結果：由 Agent 用自己的工具送，或由你的程式用 `wakron runs.list` 讀取。
 
@@ -110,7 +118,7 @@ Wakron 不負責送出結果：由 Agent 用自己的工具送，或由你的程
 
 ## 已知限制
 
-單機執行；任務失敗不會自動重試。時間到時容器沒在執行，設了 `catchup: latest` 就會補跑。通知、網頁介面與任務內容不屬於本專案，由 Agent 或外部程式負責。超過 9 小時的單次執行、Docker 重啟與主機重開機尚未驗證。
+單機執行，只能叫醒 Docker 容器裡的 Agent；任務失敗不會自動重試。時間到時容器沒在執行，設了 `catchup: latest` 就會補跑。通知、網頁介面與任務內容不屬於本專案，由 Agent 或外部程式負責。超過 9 小時的單次執行、Docker 重啟與主機重開機尚未驗證。
 
 ## 測試
 
@@ -135,6 +143,10 @@ SOAK=15m go test -tags e2e -count=1 -timeout 40m -run TestSoak ./test/e2e
 | `internal/docker` | Docker Engine API（只用 exec 相關功能） |
 | `internal/api` | Unix socket |
 | `cmd/wakron-exec` | 容器內的執行監督 |
+
+## 靈感來源
+
+Wakron 的設計受 Meta 的個人 AI 助理 Muse 啟發：Agent 自己安排何時醒來，等待交給外面的程式。Wakron 是獨立專案，與 Meta 無關。
 
 ## 授權
 

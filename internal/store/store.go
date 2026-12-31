@@ -32,6 +32,8 @@ CREATE INDEX IF NOT EXISTS events_pending ON events(agent, schedule) WHERE run_i
 CREATE INDEX IF NOT EXISTS events_waiting ON events(agent, schedule, name, received, event_id) WHERE run_id='';
 -- Runs in the order in which their outcome was stored. AUTOINCREMENT: no number is used twice.
 CREATE TABLE IF NOT EXISTS finished(seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT UNIQUE);
+-- The highest number whose run was deleted because of its age.
+CREATE TABLE IF NOT EXISTS pruned(id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER);
 CREATE TRIGGER IF NOT EXISTS runs_finished_insert AFTER INSERT ON runs WHEN NEW.status NOT IN ('queued','running')
 BEGIN INSERT INTO finished(run_id) SELECT NEW.run_id WHERE NOT EXISTS (SELECT 1 FROM finished WHERE run_id=NEW.run_id); END;
 CREATE TRIGGER IF NOT EXISTS runs_finished_update AFTER UPDATE OF status ON runs WHEN NEW.status NOT IN ('queued','running')
@@ -93,6 +95,13 @@ func (d *DB) Sync() error {
 		return fmt.Errorf("%w: %v", ErrUnsynced, f.err)
 	}
 	return nil
+}
+
+// HoldSync makes Sync wait until release is called, like a slow disk. For tests.
+func (d *DB) HoldSync() (release func()) {
+	d.Unsafe = false
+	d.one.Lock()
+	return d.one.Unlock
 }
 
 // flush needs only the write-ahead log: SQLite flushes the database file itself
@@ -359,6 +368,12 @@ func (d *DB) Finished() (seq int64, err error) {
 	return
 }
 
+// Pruned is the highest number whose run was deleted; a reader before it missed something.
+func (d *DB) Pruned() (seq int64, err error) {
+	err = d.QueryRow(`SELECT coalesce(max(seq),0) FROM pruned`).Scan(&seq)
+	return
+}
+
 type FinishedRun struct {
 	Seq int64
 	*Run
@@ -386,6 +401,10 @@ func (d *DB) FinishedRuns(where string, args ...any) ([]FinishedRun, error) {
 func (d *DB) Prune(before time.Time) error {
 	return d.atomic(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`DELETE FROM runs WHERE created<? AND status NOT IN ('queued','running')`, before.UnixMilli()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO pruned SELECT 1, max(seq) FROM
+			(SELECT seq FROM finished WHERE run_id NOT IN (SELECT run_id FROM runs) UNION ALL SELECT seq FROM pruned) HAVING max(seq) IS NOT NULL`); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`DELETE FROM finished WHERE run_id NOT IN (SELECT run_id FROM runs)`)

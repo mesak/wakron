@@ -89,7 +89,7 @@ rm -r ~/.local/share/wakron     # 排程、紀錄和 Agent 的登入資料也會
 | `config/agents.yaml` | 上限。改完執行 `wakron config.reload` |
 | `setup/名稱/workspace/` | Agent 的工作資料夾，在容器裡是 `/workspace`，規則寫在 `CLAUDE.md` 或 `AGENTS.md` |
 | `setup/名稱/agent.env` | 模型、金鑰等設定。改完執行 `setup/名稱/up.sh` |
-| `setup/名稱/Dockerfile` | 容器裡的程式。改完執行 `setup/名稱/up.sh`；要更新 Agent 版本就執行 `setup/名稱/up.sh update`。容器裡有工作在進行時會拒絕，加 `--force` 會強制結束它 |
+| `setup/名稱/Dockerfile` | 容器裡的程式。改完執行 `setup/名稱/up.sh`；要更新 Agent 版本就執行 `setup/名稱/up.sh update`。容器裡有工作在進行時會拒絕，加 `--force` 會強制結束它。0.2.0 以前產生的 `up.sh` 沒有這項檢查，執行前請先確認沒有工作在進行 |
 
 ### Claude Code 與 Codex
 
@@ -318,7 +318,7 @@ COPY --from=ghcr.io/mesak/wakron /schedule-bin /schedule-bin
 
 **叫醒 Agent**：送 `event.emit`。排程暫停或停用時，回覆會有 `held`：事件會保留，但要等你恢復排程才會叫醒 Agent。
 
-**取得結果**：第一次執行 `runs.finished` 不帶 `after`，回覆的 `next` 是目前位置。之後每次把上次的 `next` 填進 `after=`，就會依存入順序拿到這段期間所有 Agent 完成的執行。可用 `agent_id`、`schedule_id`、`status`、`limit` 縮小範圍。程式中斷後，從上次存下的位置繼續問即可。
+**取得結果**：第一次執行 `runs.finished` 不帶 `after`，回覆的 `next` 是目前位置。之後每次把上次的 `next` 填進 `after=`，就會依存入順序拿到這段期間所有 Agent 完成的執行。可用 `agent_id`、`schedule_id`、`status`、`limit` 縮小範圍。程式中斷後，從上次存下的位置繼續問即可。執行紀錄保留 30 天：回覆有 `missed: true` 時，表示有些結果還沒讀到就已刪除。
 
 [`follow-results.sh`](../examples/follow-results.sh) 已經寫好這個流程，會把每筆結果交給你的指令：
 
@@ -326,13 +326,15 @@ COPY --from=ghcr.io/mesak/wakron /schedule-bin /schedule-bin
 FILTER='status=blocked' ./follow-results.sh ./my-notify
 ```
 
+要同時執行好幾份，每份都要指定自己的 `POSITION_FILE`。
+
 `output` 一定保留結尾，所以請 Agent 把接手的人需要知道的事寫在最後。這是 Agent 寫的文字，不要當成指令執行。
 
 **進容器接手**：只暫停卡住的那筆排程不夠，因為同一個 Agent 的其他排程共用資料夾和登入：
 
 1. 執行 `wakron agent.pause agent_id=demo`。正在執行的任務會繼續跑完。
 2. 等 `agents.list` 顯示 `active_runs: 0`。
-3. 進容器處理，例如 `docker exec -it demo sh`。Wakron 不會結束你在裡面開的程式。
+3. 進容器處理，例如 `docker exec -it wakron-demo sh`。Wakron 不會結束你在裡面開的程式。
 4. 執行 `wakron agent.resume agent_id=demo`；原本卡住的排程再執行 `schedule.resume`。
 
 ### 執行狀態

@@ -89,7 +89,7 @@ All of them are plain files in `$WAKRON_DIR`:
 | `config/agents.yaml` | The limits. Run `wakron config.reload` after a change |
 | `setup/NAME/workspace/` | The agent's working folder, `/workspace` in the container, with its rules in `CLAUDE.md` or `AGENTS.md` |
 | `setup/NAME/agent.env` | Model, keys and other settings. Run `setup/NAME/up.sh` after a change |
-| `setup/NAME/Dockerfile` | The programs in the container. Run `setup/NAME/up.sh` after a change, or `setup/NAME/up.sh update` to get the newest version of the agent. It refuses while something is at work in the container; `--force` ends that work |
+| `setup/NAME/Dockerfile` | The programs in the container. Run `setup/NAME/up.sh` after a change, or `setup/NAME/up.sh update` to get the newest version of the agent. It refuses while something is at work in the container; `--force` ends that work. An `up.sh` made by version 0.2.0 or older has no such check: make sure that nothing is running first |
 
 ### Claude Code and Codex
 
@@ -318,7 +318,7 @@ Any program on the host can work with Wakron: a terminal manager, a chat bot, a 
 
 **Wake an agent.** Send `event.emit`. The answer has `held` when a schedule is paused or stopped: the event is kept, but wakes nobody until you resume the schedule.
 
-**Follow results.** `runs.finished` without `after` returns the current position as `next`. From then on, call it with `after=` set to the last `next`. You get the runs that finished since, in the order they were stored, for all agents. Add `agent_id`, `schedule_id`, `status` or `limit` to narrow it down. After a crash, ask again from the last position you saved.
+**Follow results.** `runs.finished` without `after` returns the current position as `next`. From then on, call it with `after=` set to the last `next`. You get the runs that finished since, in the order they were stored, for all agents. Add `agent_id`, `schedule_id`, `status` or `limit` to narrow it down. After a crash, ask again from the last position you saved. Runs are kept for 30 days: `missed: true` in the answer means that some were deleted before you read them.
 
 [`follow-results.sh`](../examples/follow-results.sh) does this and hands each result to a command of yours:
 
@@ -326,13 +326,15 @@ Any program on the host can work with Wakron: a terminal manager, a chat bot, a 
 FILTER='status=blocked' ./follow-results.sh ./my-notify
 ```
 
+To run several at once, give each its own `POSITION_FILE`.
+
 The end of `output` is always there, so let the agent finish with a summary of what the next one needs to know. It is text from the agent: do not run it as a command.
 
 **Take over in the container.** Pausing the one blocked schedule is not enough, because the agent's other schedules use the same folder and login:
 
 1. Run `wakron agent.pause agent_id=demo`. A run at work goes on.
 2. Wait until `agents.list` shows `active_runs: 0`.
-3. Work in the container, for example `docker exec -it demo sh`. Wakron does not end what you start there.
+3. Work in the container, for example `docker exec -it wakron-demo sh`. Wakron does not end what you start there.
 4. Run `wakron agent.resume agent_id=demo`, and `schedule.resume` for a schedule that was blocked.
 
 ### Run statuses

@@ -171,20 +171,35 @@ type Params struct {
 // ended would not do: a long run is stored after younger ones, and a failed write
 // is repeated later.
 func (e *Engine) finished(p Params) (any, error) {
+	out, moved, err := e.finishedPage(p)
+	if err != nil || !moved {
+		return out, err
+	}
+	// The caller will not ask for these again. Programs ask often, so the disk must
+	// not hold up the scheduler: the lock is free by now.
+	if err := e.db.Sync(); err != nil {
+		return nil, bad("STORE_FAILED", "ask again: %v", err)
+	}
+	return out, nil
+}
+
+func (e *Engine) finishedPage(p Params) (out map[string]any, moved bool, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if p.Agent != "" && e.agents[p.Agent] == nil {
-		return nil, bad("AGENT_NOT_FOUND", "no such agent")
+		return nil, false, bad("AGENT_NOT_FOUND", "no such agent")
 	}
 	if p.Limit <= 0 || p.Limit > 1000 {
 		p.Limit = 50
 	}
 	next, err := e.db.Finished()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	rs := []*store.Run{}
 	if p.After != nil {
 		if *p.After < 0 || *p.After > next {
-			return nil, bad("CURSOR_INVALID", "this database is at %d; call runs.finished without after to start again", next)
+			return nil, false, bad("CURSOR_INVALID", "this database is at %d; call runs.finished without after to start again", next)
 		}
 		q, args := `f.seq>? AND f.seq<=?`, []any{*p.After, next}
 		for _, c := range [][2]string{{"agent", p.Agent}, {"schedule", p.Schedule}, {"status", p.Status}} {
@@ -194,7 +209,7 @@ func (e *Engine) finished(p Params) (any, error) {
 		}
 		seqs, err := e.db.FinishedRuns(q+` ORDER BY f.seq LIMIT ?`, append(args, p.Limit)...)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, x := range seqs {
 			rs = append(rs, x.Run)
@@ -203,12 +218,17 @@ func (e *Engine) finished(p Params) (any, error) {
 			next = seqs[len(seqs)-1].Seq
 		}
 	}
-	if p.After == nil || *p.After != next { // the caller will not ask for these again
-		if err := e.db.Sync(); err != nil {
-			return nil, bad("STORE_FAILED", "ask again: %v", err)
+	out = map[string]any{"runs": rs, "next": next}
+	if p.After != nil {
+		gone, err := e.db.Pruned()
+		if err != nil {
+			return nil, false, err
+		}
+		if *p.After < gone { // the caller was away for longer than runs are kept
+			out["missed"] = true
 		}
 	}
-	return map[string]any{"runs": rs, "next": next}, nil
+	return out, p.After == nil || *p.After != next, nil
 }
 
 // changed reports that a write took effect, even if a power cut could undo it.
@@ -226,6 +246,9 @@ func (e *Engine) Call(method string, p Params, load func() (*Config, error)) (an
 		}
 		return map[string]any{"agents": len(c.Agents)}, nil
 	}
+	if method == "runs.finished" {
+		return e.finished(p)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := e.Now()
@@ -240,9 +263,6 @@ func (e *Engine) Call(method string, p Params, load func() (*Config, error)) (an
 			out = append(out, map[string]any{"id": id, "container": a.cfg.Container, "paused": a.paused, "reason": a.reason, "schedules": n, "active_runs": len(a.running), "runs_today": e.wokenToday(a, now), "file_applied": a.fileSHA == a.activeSHA, "errors": a.issues})
 		}
 		return out, nil
-	}
-	if method == "runs.finished" {
-		return e.finished(p)
 	}
 	a := e.agents[p.Agent]
 	if a == nil {

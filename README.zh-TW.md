@@ -107,7 +107,7 @@ wakron init
 - 每 5 分鐘一次的測試任務連跑 5 天：執行 1526 次，沒有遺漏或重複，最慢晚 0.2 秒。
 - 真實的 Claude Code 任務，等用量額度重置後才執行：`guard` 每 5 分鐘檢查一次。前 20 小時叫醒 Agent 5 次，全部成功；另外 241 次檢查後跳過，沒有呼叫模型。
 
-Wakron 不負責送出結果：由 Agent 用自己的工具送，或由你的程式用 `wakron runs.list` 讀取。
+Wakron 不負責送出結果：由 Agent 用自己的工具送，或由你的程式用 `wakron runs.finished` 讀取（[做法](docs/manual.zh-TW.md#串接其他工具)）。
 
 ## 安全須知
 
@@ -128,6 +128,7 @@ go test -tags e2e -count=1 -parallel 10 ./test/e2e           # 真實容器場�
 test/run-image.sh                                            # 映像與 compose 範例
 test/run-install.sh && test/run-packages.sh                  # 安裝腳本，以及 Debian、Ubuntu、Alpine 套件
 test/run-init.sh                                             # wakron init：從安裝到試跑完成
+test/run-follow.sh                                           # 持續取得結果的範例腳本
 SOAK=15m go test -tags e2e -count=1 -timeout 40m -run TestSoak ./test/e2e
 ```
 

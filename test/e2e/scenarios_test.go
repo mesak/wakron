@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"wakron/internal/engine"
+	"wakron/internal/store"
 )
 
 func sha(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
@@ -200,10 +201,21 @@ func TestControlSocket(t *testing.T) {
 	if c := e.call("run.now", p, nil); c != "" {
 		t.Fatal(c)
 	}
+	var fin struct {
+		Runs []store.Run
+		Next int64
+	}
+	if c := e.call("runs.finished", engine.Params{}, &fin); c != "" || len(fin.Runs) != 0 {
+		t.Errorf("position: %q %+v", c, fin)
+	}
+	from := fin.Next
 	if c := e.call("run.now", p, nil); c != "ALREADY_ACTIVE" {
 		t.Errorf("second run.now: %q", c)
 	}
 	e.until(8*time.Second, "manual run done", func() bool { return len(e.runs("alice", "daily", "success")) == 1 })
+	if c := e.call("runs.finished", engine.Params{After: &from}, &fin); c != "" || len(fin.Runs) != 1 || strings.TrimSpace(fin.Runs[0].Output) != "manual" || fin.Runs[0].Truncated {
+		t.Errorf("finished: %q %+v", c, fin)
+	}
 	var r struct {
 		RunID string `json:"run_id"`
 	}
@@ -555,7 +567,7 @@ func TestHugeOutput(t *testing.T) {
 		}
 		return len(e.runs("alice", "flood", "success")) == 1
 	})
-	if o := e.runs("alice", "flood", "success")[0].Output; !strings.HasSuffix(strings.TrimSpace(o), "THE END") {
+	if r := e.runs("alice", "flood", "success")[0]; !strings.HasSuffix(strings.TrimSpace(r.Output), "THE END") || !r.Truncated {
 		t.Error("the end of the output was lost")
 	}
 	t.Logf("scheduler peak memory %d MB", peak)

@@ -89,7 +89,7 @@ rm -r ~/.local/share/wakron     # 排程、紀錄和 Agent 的登入資料也會
 | `config/agents.yaml` | 上限。改完執行 `wakron config.reload` |
 | `setup/名稱/workspace/` | Agent 的工作資料夾，在容器裡是 `/workspace`，規則寫在 `CLAUDE.md` 或 `AGENTS.md` |
 | `setup/名稱/agent.env` | 模型、金鑰等設定。改完執行 `setup/名稱/up.sh` |
-| `setup/名稱/Dockerfile` | 容器裡的程式。改完執行 `setup/名稱/up.sh`；要更新 Agent 版本就執行 `setup/名稱/up.sh update` |
+| `setup/名稱/Dockerfile` | 容器裡的程式。改完執行 `setup/名稱/up.sh`；要更新 Agent 版本就執行 `setup/名稱/up.sh update`。容器裡有工作在進行時會拒絕，加 `--force` 會強制結束它 |
 
 ### Claude Code 與 Codex
 
@@ -294,6 +294,7 @@ COPY --from=ghcr.io/mesak/wakron /schedule-bin /schedule-bin
 | 看所有 Agent | `agents.list` |
 | 看排程與下次時間 | `schedules.list agent_id=demo` |
 | 看紀錄 | `runs.list agent_id=demo schedule_id=hello status=failure limit=20` |
+| 持續取得所有結果 | `runs.finished after=120`，見[下方](#串接其他工具) |
 | 看單次結果 | `runs.get agent_id=demo run_id=...` |
 | 立即執行 | `run.now agent_id=demo schedule_id=hello` |
 | 取消執行 | `run.cancel agent_id=demo run_id=...` |
@@ -308,8 +309,31 @@ COPY --from=ghcr.io/mesak/wakron /schedule-bin /schedule-bin
 - 值寫成 `名稱=@檔名` 會讀取檔案內容。
 - `file.put` 的 `expected_sha256` 填 `file.get` 回傳的 `sha256`。期間檔案被改過會回 `CONFLICT`，重讀再改。Agent 還沒有排程檔時，填空值 `expected_sha256=`。
 - 還原舊版：從 `file.history` 取出內容，再用 `file.put` 寫回。已過期的一次性排程（`at`）要先刪掉，否則會被拒絕。
-- `runs.get` 只顯示最後 64 KiB 輸出；完整輸出（上限 `max_output_bytes`）在 `$WAKRON_DIR/state/outputs/<agent>/`。
+- `runs.get` 只顯示最後 64 KiB 輸出，有省略時會標示 `output_truncated: true`；完整輸出（上限 `max_output_bytes`）在 `$WAKRON_DIR/state/outputs/<agent>/`。
 - 指令的結束碼：`0` 成功、`1` 被拒絕、`2` 參數錯誤、`3` 連不上排程器。
+
+### 串接其他工具
+
+主機上的任何程式都能和 Wakron 合作，例如終端機管理工具、聊天機器人或腳本。執行 `wakron`，或送一行 JSON 到 `$WAKRON_DIR/run/wakron.sock` 即可。Agent 的容器兩者都不需要，也不可以把這個 socket 交給它。
+
+**叫醒 Agent**：送 `event.emit`。排程暫停或停用時，回覆會有 `held`：事件會保留，但要等你恢復排程才會叫醒 Agent。
+
+**取得結果**：第一次執行 `runs.finished` 不帶 `after`，回覆的 `next` 是目前位置。之後每次把上次的 `next` 填進 `after=`，就會依存入順序拿到這段期間所有 Agent 完成的執行。可用 `agent_id`、`schedule_id`、`status`、`limit` 縮小範圍。程式中斷後，從上次存下的位置繼續問即可。
+
+[`follow-results.sh`](../examples/follow-results.sh) 已經寫好這個流程，會把每筆結果交給你的指令：
+
+```bash
+FILTER='status=blocked' ./follow-results.sh ./my-notify
+```
+
+`output` 一定保留結尾，所以請 Agent 把接手的人需要知道的事寫在最後。這是 Agent 寫的文字，不要當成指令執行。
+
+**進容器接手**：只暫停卡住的那筆排程不夠，因為同一個 Agent 的其他排程共用資料夾和登入：
+
+1. 執行 `wakron agent.pause agent_id=demo`。正在執行的任務會繼續跑完。
+2. 等 `agents.list` 顯示 `active_runs: 0`。
+3. 進容器處理，例如 `docker exec -it demo sh`。Wakron 不會結束你在裡面開的程式。
+4. 執行 `wakron agent.resume agent_id=demo`；原本卡住的排程再執行 `schedule.resume`。
 
 ### 執行狀態
 

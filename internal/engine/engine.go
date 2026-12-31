@@ -45,6 +45,7 @@ type Outcome struct {
 	Stdout string
 	Stderr string
 	Detail string
+	Cut    bool // Stdout is only the end
 }
 
 // Executor runs one phase in the agent container. set stores the exec ID before
@@ -479,7 +480,7 @@ func (e *Engine) tick() (clean []func()) {
 	if now.Sub(e.lastPr) > time.Hour {
 		e.lastPr = now
 		old := now.AddDate(0, 0, -30)
-		e.db.Exec(`DELETE FROM runs WHERE created<? AND status NOT IN ('queued','running')`, old.UnixMilli())
+		e.db.Prune(old)
 		fs, _ := filepath.Glob(filepath.Join(e.dir, "state", "outputs", "*", "*"))
 		for _, f := range fs {
 			if st, err := os.Lstat(f); err == nil && st.ModTime().Before(old) {
@@ -871,7 +872,7 @@ func firstOf(s ...string) string {
 // settle turns what happened in the container into a run status.
 func (e *Engine) settle(a *agent, r *store.Run, o Outcome, prefix string) {
 	e.mu.Lock()
-	r.ExitCode, r.Output = o.Exit, o.Stdout
+	r.ExitCode, r.Output, r.Truncated = o.Exit, o.Stdout, o.Cut
 	r.Detail = firstOf(o.Detail, r.Detail)
 	if o.Kind != "exited" || o.Exit != 0 && o.Exit != exitNoOp {
 		r.Detail = firstOf(o.Detail, o.Stderr, r.Detail)

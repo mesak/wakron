@@ -126,10 +126,11 @@ func runInit(dir string, args []string) error {
 	if _, err := docker.New(dockerSocket()).Container(ctx, s.container); err != nil {
 		return fmt.Errorf("the scheduler does not see the container through %s (%v); set DOCKER_SOCKET for the scheduler if Docker listens elsewhere", dockerSocket(), err)
 	}
-	if err := s.schedule(); err != nil {
+	// The schedule comes last: it must not wake an agent that is not logged in.
+	if ok, err := s.login(); err != nil || !ok {
 		return err
 	}
-	if ok, err := s.login(); err != nil || !ok {
+	if err := s.schedule(); err != nil {
 		return err
 	}
 	if !*run && !*noRun && s.tty {
@@ -335,11 +336,22 @@ func (s *setup) prepare(bin string) (resumed bool, err error) {
 	put("up.sh", []byte(`#!/bin/sh
 # Build the image and create the container again. Run it after you change a file here.
 # "./up.sh update" also fetches the newest version of the agent.
+# It stops when something is at work in the container; "--force" as last word ends that.
 `+mark+`set -e
 cd "$(dirname "$0")"
+force=; case "${1:-} ${2:-}" in *--force*) force=1 ;; esac
+[ "${1:-}" != --force ] || shift
+idle() {
+  [ -z "$force" ] || return 0
+  case $(docker inspect -f '{{len .ExecIDs}}' `+s.container+` 2>/dev/null) in ''|0) return 0 ;; esac
+  echo "A run or a person is at work in `+s.container+`. Try again later, or add --force to end it." >&2
+  exit 1
+}
+[ "${1:-}" = build ] || idle
 case ${1:-build} in build) o= ;; update) o="--pull --no-cache" ;; *) o=skip ;; esac
 [ "$o" = skip ] || docker build $o -t `+s.container+` --build-arg AGENT_UID=`+uid+` .
 [ "${1:-}" != build ] || exit 0
+idle
 ! docker container inspect `+s.container+` >/dev/null 2>&1 || docker rm -f `+s.container+` >/dev/null
 docker run -d --init --restart unless-stopped --name `+s.container+` --user `+uid+` --env-file agent.env \
 `+m.String()+`  `+s.container+` >/dev/null
@@ -575,9 +587,13 @@ func (s *setup) login() (bool, error) {
 		return true, nil
 	}
 	cmd := append([]string{"exec", "-it", s.container}, in...)
-	again := fmt.Sprintf("  docker %s\nThen continue with:\n  %swakron init --agent %s --name %s\n", strings.Join(cmd, " "), s.env(), s.kind, s.name)
+	answers := ""
+	if !s.hasSchedule() { // nothing keeps these yet
+		answers = " --at " + s.at + " --task " + quote(s.task)
+	}
+	again := fmt.Sprintf("  docker %s\nThen continue with:\n  %swakron init --agent %s --name %s%s\n", strings.Join(cmd, " "), s.env(), s.kind, s.name, answers)
 	if !s.tty {
-		fmt.Printf("\nThe agent still has to log in. Run this in a terminal:\n%s", again)
+		fmt.Printf("\nThe agent still has to log in; until then it has no schedule. Run this in a terminal:\n%s", again)
 		return false, nil
 	}
 	step("Log in; this login belongs to this agent only")

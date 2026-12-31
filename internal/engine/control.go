@@ -163,6 +163,52 @@ type Params struct {
 	Content  string          `json:"content"`
 	Status   string          `json:"status"`
 	Limit    int             `json:"limit"`
+	After    *int64          `json:"after"`
+}
+
+// finished lists the runs whose outcome was stored after a position, so that another
+// program can follow all results without missing one. The time a run was created or
+// ended would not do: a long run is stored after younger ones, and a failed write
+// is repeated later.
+func (e *Engine) finished(p Params) (any, error) {
+	if p.Agent != "" && e.agents[p.Agent] == nil {
+		return nil, bad("AGENT_NOT_FOUND", "no such agent")
+	}
+	if p.Limit <= 0 || p.Limit > 1000 {
+		p.Limit = 50
+	}
+	next, err := e.db.Finished()
+	if err != nil {
+		return nil, err
+	}
+	rs := []*store.Run{}
+	if p.After != nil {
+		if *p.After < 0 || *p.After > next {
+			return nil, bad("CURSOR_INVALID", "this database is at %d; call runs.finished without after to start again", next)
+		}
+		q, args := `f.seq>? AND f.seq<=?`, []any{*p.After, next}
+		for _, c := range [][2]string{{"agent", p.Agent}, {"schedule", p.Schedule}, {"status", p.Status}} {
+			if c[1] != "" {
+				q, args = q+` AND r.`+c[0]+`=?`, append(args, c[1])
+			}
+		}
+		seqs, err := e.db.FinishedRuns(q+` ORDER BY f.seq LIMIT ?`, append(args, p.Limit)...)
+		if err != nil {
+			return nil, err
+		}
+		for _, x := range seqs {
+			rs = append(rs, x.Run)
+		}
+		if len(seqs) == p.Limit {
+			next = seqs[len(seqs)-1].Seq
+		}
+	}
+	if p.After == nil || *p.After != next { // the caller will not ask for these again
+		if err := e.db.Sync(); err != nil {
+			return nil, bad("STORE_FAILED", "ask again: %v", err)
+		}
+	}
+	return map[string]any{"runs": rs, "next": next}, nil
 }
 
 // changed reports that a write took effect, even if a power cut could undo it.
@@ -194,6 +240,9 @@ func (e *Engine) Call(method string, p Params, load func() (*Config, error)) (an
 			out = append(out, map[string]any{"id": id, "container": a.cfg.Container, "paused": a.paused, "reason": a.reason, "schedules": n, "active_runs": len(a.running), "runs_today": e.wokenToday(a, now), "file_applied": a.fileSHA == a.activeSHA, "errors": a.issues})
 		}
 		return out, nil
+	}
+	if method == "runs.finished" {
+		return e.finished(p)
 	}
 	a := e.agents[p.Agent]
 	if a == nil {
@@ -318,7 +367,17 @@ func (e *Engine) Call(method string, p Params, load func() (*Config, error)) (an
 		if err != nil {
 			return nil, bad("STORE_FAILED", "the event is queued; send it again with the same event_id to make sure: %v", err)
 		}
-		return map[string]any{"accepted": added > 0, "duplicate": added == 0, "schedules": subs}, nil
+		out := map[string]any{"accepted": added > 0, "duplicate": added == 0, "schedules": subs}
+		held := map[string]string{}
+		for _, id := range subs {
+			if st := e.state(a, a.active.Get(id)); st != "active" {
+				held[id] = st
+			}
+		}
+		if len(held) > 0 { // the event is kept, but nothing wakes up for now
+			out["held"] = held
+		}
+		return out, nil
 	case "agent.pause":
 		if err := e.pause(a, "by_human"); err != nil {
 			return nil, bad("STORE_FAILED", "paused for now, but a restart could lift it; the scheduler keeps trying: %v", err)

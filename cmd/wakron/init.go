@@ -343,7 +343,8 @@ force=; case "${1:-} ${2:-}" in *--force*) force=1 ;; esac
 [ "${1:-}" != --force ] || shift
 idle() {
   [ -z "$force" ] || return 0
-  case $(docker inspect -f '{{len .ExecIDs}}' `+s.container+` 2>/dev/null) in ''|0) return 0 ;; esac
+  n=$(docker inspect -f '{{len .ExecIDs}}' `+s.container+` 2>/dev/null) || n=$(docker ps -aq --filter 'name=^/`+s.container+`$') || exit 1
+  case $n in ''|0) return 0 ;; esac
   echo "A run or a person is at work in `+s.container+`. Try again later, or add --force to end it." >&2
   exit 1
 }
@@ -351,8 +352,13 @@ idle() {
 case ${1:-build} in build) o= ;; update) o="--pull --no-cache" ;; *) o=skip ;; esac
 [ "$o" = skip ] || docker build $o -t `+s.container+` --build-arg AGENT_UID=`+uid+` .
 [ "${1:-}" != build ] || exit 0
-idle
+if [ -z "$force" ]; then # frozen, nothing new can start between the check and the end
+  trap 'docker unpause `+s.container+` >/dev/null 2>&1 || :' EXIT; trap 'exit 1' HUP INT TERM
+  docker pause `+s.container+` >/dev/null 2>&1 || :
+  idle
+fi
 ! docker container inspect `+s.container+` >/dev/null 2>&1 || docker rm -f `+s.container+` >/dev/null
+trap - EXIT HUP INT TERM
 docker run -d --init --restart unless-stopped --name `+s.container+` --user `+uid+` --env-file agent.env \
 `+m.String()+`  `+s.container+` >/dev/null
 `), 0o755)

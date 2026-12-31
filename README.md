@@ -107,7 +107,7 @@ On a home server in December 2026:
 - A test job every 5 minutes for 5 days: 1526 runs, none missed or repeated, at most 0.2 seconds late.
 - A real Claude Code job that waits for its usage limit to reset: a `guard` checks every 5 minutes. In the first 20 hours it woke the agent 5 times, all successful, and skipped 241 checks without calling the model.
 
-Wakron does not deliver results. The agent sends them with its own tools, or your program reads them with `wakron runs.list`.
+Wakron does not deliver results. The agent sends them with its own tools, or your program reads them with `wakron runs.finished` ([how](docs/manual.md#connect-other-tools)).
 
 ## Security
 
@@ -128,6 +128,7 @@ go test -tags e2e -count=1 -parallel 10 ./test/e2e           # real containers, 
 test/run-image.sh                                            # the image and the compose example
 test/run-install.sh && test/run-packages.sh                  # the installer, and the packages in Debian, Ubuntu and Alpine
 test/run-init.sh                                             # wakron init, from installing to a finished run
+test/run-follow.sh                                           # the example that follows results
 SOAK=15m go test -tags e2e -count=1 -timeout 40m -run TestSoak ./test/e2e
 ```
 

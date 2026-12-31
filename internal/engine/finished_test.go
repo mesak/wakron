@@ -104,6 +104,62 @@ func TestFinishedFiltersAndErrors(t *testing.T) {
 	repair()
 }
 
+// Runs are deleted after 30 days. A reader who was away for longer is told, also
+// after a restart; one who read them in time is not.
+func TestFinishedTellsWhatWasMissed(t *testing.T) {
+	s := newSim(t, 1, nil)
+	s.write("a00", job("job", `every: 12h`))
+	missed := func(after int64) bool {
+		t.Helper()
+		v, err := s.Call("runs.finished", Params{After: &after, Limit: 1000}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.(map[string]any)["missed"] == true
+	}
+	s.run(5*24*time.Hour, time.Minute)
+	_, early := s.finishedAfter(Params{})
+	if early == 0 || missed(0) {
+		t.Fatalf("nothing is deleted yet: %d", early)
+	}
+	s.run(29*24*time.Hour, time.Minute)
+	for range 2 {
+		if !missed(0) {
+			t.Error("the first runs are gone, but nobody is told")
+		}
+		if missed(early) {
+			t.Error("told of runs that were read before they were deleted")
+		}
+		s.restart()
+	}
+}
+
+// Waiting for the disk must not hold up the scheduler.
+func TestFinishedSyncsWithoutTheLock(t *testing.T) {
+	s := newSim(t, 1, nil)
+	s.write("a00", job("job", `every: 1m`))
+	s.run(5*time.Minute, time.Second)
+	release := s.db.HoldSync()
+	zero, done := int64(0), make(chan error, 1)
+	go func() { _, err := s.Call("runs.finished", Params{After: &zero}, nil); done <- err }()
+	select {
+	case err := <-done:
+		t.Fatalf("answered before the disk did: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	free := make(chan struct{})
+	go func() { s.Call("agents.list", Params{}, nil); close(free) }()
+	select {
+	case <-free:
+	case <-time.After(5 * time.Second):
+		t.Error("the scheduler waits for the disk")
+	}
+	release()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}
+
 // An accepted event says so when nothing will wake up for it, and is kept.
 func TestEventTellsWhatIsHeld(t *testing.T) {
 	s := newSim(t, 1, nil)

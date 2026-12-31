@@ -57,12 +57,12 @@ chmod +x "$h/fake/docker"; l=$n-l
 i() { env -u XDG_DATA_HOME -u XDG_CONFIG_HOME WAKRON_DIR="$h/.local/share/wakron/data" HOME="$h" DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" PATH="$h/fake:$PATH" "$h/bin/wakron" "$@" </dev/null; }
 y=$h/.local/share/wakron/data/agents/$l/schedule/schedules.yaml
 ( set -x; i init --agent claude --name "$l" --at 09:15 --task "It's time"; [ ! -e "$y" ] && docker exec "wakron-$l" claude auth login &&
-  eval "$(sed -n "s/.*wakron init \(--agent claude .*\)/i init --no-run \1/p" "$W/out" | grep -v '^+' | head -1)" && grep -q '"15 9 \* \* \*"' "$y" && grep -q "It's time" "$y" ) >"$W/out" 2>&1
+  eval "$(grep -v '^+' "$W/out" | sed -n "s/.*wakron init \(--agent claude .*\)/i init --no-run \1/p" | head -1)" && grep -q '"15 9 \* \* \*"' "$y" && grep -q "It's time" "$y" ) >"$W/out" 2>&1
 check "login before the schedule" $?
 
 # Making the container again must not end what is at work in it.
 up=$h/.local/share/wakron/data/setup/$l/up.sh; id() { docker inspect -f '{{.Id}}' "wakron-$l"; }
-( set -x; a=$(id); [ -n "$a" ] || exit 1; docker exec -d "wakron-$l" sleep 300; ! "$up" && [ "$(id)" = "$a" ] && ! "$up" run && [ "$(id)" = "$a" ] && "$up" run --force && [ "$(id)" != "$a" ] &&
+( set -x; a=$(id); [ -n "$a" ] || exit 1; docker exec -d "wakron-$l" sleep 300; ! "$up" && [ "$(id)" = "$a" ] && ! "$up" run && [ "$(id)" = "$a" ] && [ "$(docker inspect -f '{{.State.Paused}}' "wakron-$l")" = false ] && "$up" run --force && [ "$(id)" != "$a" ] &&
   a=$(id) && docker exec "wakron-$l" true && "$up" run && [ "$(id)" != "$a" ] && a=$(id) && docker exec -d "wakron-$l" sleep 300 && "$up" --force && [ "$(id)" != "$a" ] ) >"$W/out" 2>&1
 check "up.sh spares a container at work" $?
 

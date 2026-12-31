@@ -91,7 +91,7 @@ func client(dir, method string, args []string) {
 		if k == "limit" {
 			m[k], _ = strconv.Atoi(v)
 		}
-		if k == "payload" && json.Valid([]byte(v)) {
+		if (k == "payload" || k == "after") && json.Valid([]byte(v)) {
 			m[k] = json.RawMessage(v)
 		}
 	}

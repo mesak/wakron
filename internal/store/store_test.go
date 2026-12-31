@@ -34,6 +34,18 @@ INSERT INTO runs VALUES('a/quiet','a','s',1,'schedule','default','skipped','guar
 		if err != nil || len(rs) != 2 || rs[0].WokeAt != 20 || rs[0].Output != "out" || rs[1].WokeAt != 0 {
 			t.Fatalf("upgrade: %v %+v", err, rs)
 		}
+		if err := db.Save(&Run{RunID: "a/new", Status: "success", Truncated: true}); err != nil {
+			t.Fatal(err)
+		}
+		if f, err := db.FinishedRuns(`1=1`); err != nil || len(f) != 1 || f[0].Seq != 1 || !f[0].Truncated {
+			t.Fatalf("finished after upgrade: %v %+v", err, f)
+		}
+		db.Exec(`DELETE FROM runs WHERE run_id='a/new'`)
+		db.Prune(time.UnixMilli(0))
+		if n, err := db.Finished(); err != nil || n != 1 {
+			t.Fatalf("a number must never be used twice: %d %v", n, err)
+		}
+		db.Exec(`DELETE FROM sqlite_sequence`)
 		db.Close()
 	}
 }

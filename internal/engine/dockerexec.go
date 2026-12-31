@@ -149,12 +149,14 @@ func (d *Docker) Resume(ctx context.Context, a AgentCfg, r *store.Run) Outcome {
 	return d.wait(ctx, root, a, r, r.ExecID, r.Dir, time.UnixMilli(r.Deadline), c)
 }
 
+const shownOutput = 64 << 10 // how much of the end of the output is kept with the run
+
 func parseResult(b []byte, deadline time.Time) (Outcome, bool) {
 	var res spec.RunResult
 	if json.Unmarshal(b, &res) != nil {
 		return Outcome{}, false
 	}
-	o := Outcome{Kind: res.Outcome, Exit: res.ExitCode, Detail: res.Error}
+	o := Outcome{Kind: res.Outcome, Exit: res.ExitCode, Detail: res.Error, Cut: res.StdoutBytes > shownOutput}
 	switch late := deadline.Add(killGrace + backstop); o.Kind { // written inside the container: accept known values only
 	case "timeout", "cancelled", "start_failed":
 	case "exited":
@@ -329,16 +331,19 @@ func (d *Docker) reap(ctx context.Context, a AgentCfg, runID string) error {
 func (d *Docker) collect(root *os.Root, a AgentCfg, r *store.Run, dir string, o Outcome) Outcome {
 	guard := r.Phase == "guard"
 	last := func(name, tail string, n int) string {
-		b, _ := readIn(root, dir+"/"+tail, 64<<10)
+		b, _ := readIn(root, dir+"/"+tail, shownOutput)
 		if b == nil {
 			b, _ = readIn(root, dir+"/"+name, a.Limits.MaxOutputBytes)
 		}
 		return strings.ToValidUTF8(string(b[max(0, len(b)-n):]), "\uFFFD")
 	}
-	o.Stdout, o.Stderr = last("stdout", "tail", 64<<10), last("stderr", "tail.err", 4096)
+	o.Stdout, o.Stderr = last("stdout", "tail", shownOutput), last("stderr", "tail.err", 4096)
+	if st, err := root.Lstat(dir + "/stdout"); err == nil && st.Size() > shownOutput { // there may be no result to tell
+		o.Cut = true
+	}
 	if guard { // its output becomes input, so the start counts; it is no output of the run
 		b, _ := readIn(root, dir+"/stdout", 64<<10)
-		o.Stdout = strings.ToValidUTF8(string(b), "\uFFFD")
+		o.Stdout, o.Cut = strings.ToValidUTF8(string(b), "\uFFFD"), false
 		return o
 	}
 	out := filepath.Join(d.Dir, "state", "outputs", a.ID)

@@ -4,7 +4,7 @@ set -u
 cd "$(dirname "$0")/.."; [ -n "${SKIP_BUILD:-}" ] || deploy/package.sh || exit 1
 export W; W=$(mktemp -d /tmp/wrinit.XXXXXX); n=wrtest-init$$; bad=0
 clean() {
-  docker rm -f $n "wakron-$n" "wakron-$n-s" >/dev/null 2>&1; docker rmi "wakron-$n" "wakron-$n-s" >/dev/null 2>&1
+  docker rm -f $n "wakron-$n" "wakron-$n-s" "wakron-$n-l" >/dev/null 2>&1; docker rmi "wakron-$n" "wakron-$n-s" "wakron-$n-l" >/dev/null 2>&1
   [ ! -s "$W/pid" ] || kill "$(cat "$W/pid")" 2>/dev/null
   docker run --rm -v "$W:/w" alpine:3 sh -c 'rm -rf /w/* /w/.[a-z]*'; rmdir "$W"
 }
@@ -43,6 +43,28 @@ printf '3\nNot Valid\n%s\n25:00\n08:00\n\nWater the plants\ny\n' "$n-s" |
   env -u WAKRON_DIR -u XDG_DATA_HOME -u XDG_CONFIG_HOME HOME="$h" DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" PATH="$h/fake:$PATH" script -qec "$h/bin/wakron init" /dev/null >"$W/out" 2>&1
 grep -q 'It works' "$W/out" && grep -q 'Water the plants' "$W/out" && grep -q '^# mine' "$h/.local/share/wakron/data/config/agents.yaml" && grep -q 'id: old # keep' "$h/.local/share/wakron/data/config/agents.yaml" && [ -e "$h/.config/systemd/user/wakron.service" ]
 check "questions, service, existing configuration kept" $?
+
+# An agent that needs a login has no schedule before it. The image is a stand-in for Claude Code.
+cat >"$h/fake/docker" <<F
+#!/bin/sh
+if [ "\$1" = build ]; then
+  printf '#!/bin/sh\n[ "\$2" = status ] || touch /home/agent/login/ok\n[ -e /home/agent/login/ok ]\n' >agent-run
+  printf 'FROM alpine:3\nCOPY agent-run /usr/bin/claude\nRUN chmod 755 /usr/bin/claude\nCMD ["sleep", "infinity"]\n' >Dockerfile
+fi
+exec $(command -v docker) "\$@"
+F
+chmod +x "$h/fake/docker"; l=$n-l
+i() { env -u XDG_DATA_HOME -u XDG_CONFIG_HOME WAKRON_DIR="$h/.local/share/wakron/data" HOME="$h" DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" PATH="$h/fake:$PATH" "$h/bin/wakron" "$@" </dev/null; }
+y=$h/.local/share/wakron/data/agents/$l/schedule/schedules.yaml
+( set -x; i init --agent claude --name "$l" --at 09:15 --task "It's time"; [ ! -e "$y" ] && docker exec "wakron-$l" claude auth login &&
+  eval "$(sed -n "s/.*wakron init \(--agent claude .*\)/i init --no-run \1/p" "$W/out" | grep -v '^+' | head -1)" && grep -q '"15 9 \* \* \*"' "$y" && grep -q "It's time" "$y" ) >"$W/out" 2>&1
+check "login before the schedule" $?
+
+# Making the container again must not end what is at work in it.
+up=$h/.local/share/wakron/data/setup/$l/up.sh; id() { docker inspect -f '{{.Id}}' "wakron-$l"; }
+( set -x; a=$(id); [ -n "$a" ] || exit 1; docker exec -d "wakron-$l" sleep 300; ! "$up" && [ "$(id)" = "$a" ] && ! "$up" run && [ "$(id)" = "$a" ] && "$up" run --force && [ "$(id)" != "$a" ] &&
+  a=$(id) && docker exec "wakron-$l" true && "$up" run && [ "$(id)" != "$a" ] && a=$(id) && docker exec -d "wakron-$l" sleep 300 && "$up" --force && [ "$(id)" != "$a" ] ) >"$W/out" 2>&1
+check "up.sh spares a container at work" $?
 
 # The wrapper for Codex, with a stand-in that cannot fail by exit code.
 printf '#!/bin/sh\nwhile [ $# -gt 1 ]; do [ "$1" != -o ] || o=$2; shift; done; cat >/dev/null; printf "%%b" "$SAY" >"$o"; exit ${END:-0}\n' >"$h/fake/codex"; chmod +x "$h/fake/codex"

@@ -89,7 +89,7 @@ All of them are plain files in `$WAKRON_DIR`:
 | `config/agents.yaml` | The limits. Run `wakron config.reload` after a change |
 | `setup/NAME/workspace/` | The agent's working folder, `/workspace` in the container, with its rules in `CLAUDE.md` or `AGENTS.md` |
 | `setup/NAME/agent.env` | Model, keys and other settings. Run `setup/NAME/up.sh` after a change |
-| `setup/NAME/Dockerfile` | The programs in the container. Run `setup/NAME/up.sh` after a change, or `setup/NAME/up.sh update` to get the newest version of the agent |
+| `setup/NAME/Dockerfile` | The programs in the container. Run `setup/NAME/up.sh` after a change, or `setup/NAME/up.sh update` to get the newest version of the agent. It refuses while something is at work in the container; `--force` ends that work |
 
 ### Claude Code and Codex
 
@@ -294,6 +294,7 @@ Run `wakron METHOD name=value`. The answer is JSON.
 | List agents | `agents.list` |
 | List schedules and next run times | `schedules.list agent_id=demo` |
 | List runs | `runs.list agent_id=demo schedule_id=hello status=failure limit=20` |
+| Follow all results | `runs.finished after=120`; see [below](#connect-other-tools) |
 | Show one run | `runs.get agent_id=demo run_id=...` |
 | Run now | `run.now agent_id=demo schedule_id=hello` |
 | Cancel a run | `run.cancel agent_id=demo run_id=...` |
@@ -308,8 +309,31 @@ Run `wakron METHOD name=value`. The answer is JSON.
 - `name=@file` reads the value from a file.
 - For `file.put`, set `expected_sha256` to the `sha256` that `file.get` returned. If the file has changed since then you get `CONFLICT`; read it again and redo the edit. For an agent that has no schedule file yet, use an empty `expected_sha256=`.
 - To restore an earlier version, take its content from `file.history` and write it back with `file.put`. Remove one-time (`at`) schedules that have passed, or the file is refused.
-- `runs.get` shows the last 64 KiB of the output. The full output, up to `max_output_bytes`, is in `$WAKRON_DIR/state/outputs/<agent>/`.
+- `runs.get` shows the last 64 KiB of the output, with `output_truncated: true` when there was more. The full output, up to `max_output_bytes`, is in `$WAKRON_DIR/state/outputs/<agent>/`.
 - The command exits with `0` for success, `1` if the request was refused, `2` for bad arguments, and `3` if it cannot reach the scheduler.
+
+### Connect other tools
+
+Any program on the host can work with Wakron: a terminal manager, a chat bot, a script. It runs `wakron` or sends one line of JSON to `$WAKRON_DIR/run/wakron.sock`. The agent's container needs neither, and must not be given the socket.
+
+**Wake an agent.** Send `event.emit`. The answer has `held` when a schedule is paused or stopped: the event is kept, but wakes nobody until you resume the schedule.
+
+**Follow results.** `runs.finished` without `after` returns the current position as `next`. From then on, call it with `after=` set to the last `next`. You get the runs that finished since, in the order they were stored, for all agents. Add `agent_id`, `schedule_id`, `status` or `limit` to narrow it down. After a crash, ask again from the last position you saved.
+
+[`follow-results.sh`](../examples/follow-results.sh) does this and hands each result to a command of yours:
+
+```bash
+FILTER='status=blocked' ./follow-results.sh ./my-notify
+```
+
+The end of `output` is always there, so let the agent finish with a summary of what the next one needs to know. It is text from the agent: do not run it as a command.
+
+**Take over in the container.** Pausing the one blocked schedule is not enough, because the agent's other schedules use the same folder and login:
+
+1. Run `wakron agent.pause agent_id=demo`. A run at work goes on.
+2. Wait until `agents.list` shows `active_runs: 0`.
+3. Work in the container, for example `docker exec -it demo sh`. Wakron does not end what you start there.
+4. Run `wakron agent.resume agent_id=demo`, and `schedule.resume` for a schedule that was blocked.
 
 ### Run statuses
 
